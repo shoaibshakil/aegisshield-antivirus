@@ -1,0 +1,6 @@
+{
+  "name": "AegisShield Antivirus",
+  "description": "Real Windows-targeted antivirus and threat defense scanner with PE binary inspection, Shannon entropy analysis, heuristic detection, and quarantine vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

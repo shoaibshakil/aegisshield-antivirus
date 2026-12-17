@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "AegisShield Real-Time Web & Phishing Shield",
+  "version": "1.0.0",
+  "description": "Autonomous real-time phishing and malicious website protection companion for AegisShield Antivirus.",
+  "permissions": [
+    "webNavigation",
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>",
+    "http://localhost:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "AegisShield Web Guard",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png"
+    }
+  }
+}

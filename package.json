@@ -1,0 +1,86 @@
+{
+  "name": "aegisshield-antivirus",
+  "private": true,
+  "version": "2.6.0-beta.1",
+  "description": "AegisShield Antivirus Windows Edition (Beta) — Hybrid Offline PE/Heuristic/AI Defense Suite",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "desktop": "electron .",
+    "app:windows": "electron .",
+    "build:client": "vite build",
+    "build:server": "esbuild server.ts --bundle --platform=node --target=node20 --format=esm --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\" --outfile=electron/server-bundle.mjs --external:vite",
+    "build": "npm run build:client && npm run build:server",
+    "build:exe": "node scripts/build-exe.js",
+    "build:installer": "node scripts/build-installer.js",
+    "preview": "vite preview",
+    "start": "tsx server.ts",
+    "clean": "rm -rf dist release electron/server-bundle.mjs",
+    "lint": "tsc --noEmit"
+  },
+  "build": {
+    "appId": "com.aegisshield.antivirus",
+    "productName": "AegisShield Antivirus",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/main.cjs",
+      "electron/preload.cjs",
+      "electron/server-bundle.mjs",
+      "electron/icon.ico",
+      "electron/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "electron/icon.ico",
+      "executableName": "AegisShield"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AegisShield Antivirus",
+      "uninstallDisplayName": "AegisShield Antivirus (Beta)",
+      "artifactName": "AegisShield-Setup-${version}.${ext}",
+      "include": "build/installer.nsh"
+    }
+  },
+  "dependencies": {
+    "@google/genai": "^2.4.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "vite": "^8.3.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "electron": "43.0.0",
+    "electron-builder": "^26.18.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2"
+  }
+}

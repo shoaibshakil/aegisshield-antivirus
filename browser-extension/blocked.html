@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>AegisShield Web Guard - Website Blocked</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background-color: #020617;
+      color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      border-radius: 16px;
+      max-width: 680px;
+      width: 100%;
+      padding: 36px;
+      box-shadow: 0 25px 50px -12px rgba(239, 68, 68, 0.15);
+      text-align: left;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(239, 68, 68, 0.15);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #f87171;
+      padding: 4px 12px;
+      border-radius: 9999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      margin-bottom: 16px;
+    }
+    h1 {
+      font-size: 22px;
+      font-weight: 800;
+      color: #f87171;
+      margin-bottom: 8px;
+    }
+    p.lead {
+      color: #94a3b8;
+      font-size: 13px;
+      line-height: 1.5;
+      margin-bottom: 20px;
+    }
+    .url-box {
+      background: #020617;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-family: monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+      word-break: break-all;
+      margin-bottom: 20px;
+    }
+    .details-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      background: rgba(2, 6, 23, 0.6);
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 14px;
+      margin-bottom: 24px;
+    }
+    .detail-item span {
+      display: block;
+      font-size: 10px;
+      color: #64748b;
+      text-transform: uppercase;
+      font-family: monospace;
+      letter-spacing: 0.05em;
+      margin-bottom: 4px;
+    }
+    .detail-item strong {
+      font-size: 12px;
+      color: #e2e8f0;
+    }
+    .reason-box {
+      background: rgba(2, 6, 23, 0.4);
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 12px;
+      color: #cbd5e1;
+      line-height: 1.5;
+      margin-bottom: 24px;
+    }
+    .actions {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    button.primary {
+      background: #2563eb;
+      color: #ffffff;
+      border: none;
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    button.primary:hover { background: #1d4ed8; }
+    button.secondary {
+      background: transparent;
+      color: #94a3b8;
+      border: 1px solid #334155;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button.secondary:hover { color: #f1f5f9; background: #0f172a; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">
+      <span>&#9888; Dangerous Access Blocked</span>
+    </div>
+
+    <h1>AegisShield Web Guard Blocked This Page</h1>
+    <p class="lead">
+      This web address has been identified as a high-risk security threat. It contains deceptive phishing patterns, credential harvesting vectors, or malware droppers.
+    </p>
+
+    <div class="url-box" id="targetUrl">Loading blocked target...</div>
+
+    <div class="details-grid">
+      <div class="detail-item">
+        <span>Threat Category</span>
+        <strong id="threatCategory">Phishing Indicator</strong>
+      </div>
+      <div class="detail-item">
+        <span>Assessed Risk Level</span>
+        <strong id="riskLevel" style="color: #f87171;">CRITICAL</strong>
+      </div>
+    </div>
+
+    <div class="reason-box" id="threatReason">
+      AegisShield AI Threat Hunter flagged this domain structure as exhibiting known malicious indicators.
+    </div>
+
+    <div class="actions">
+      <button class="primary" id="btnBack">Return to Safety (Go Back)</button>
+      <button class="secondary" id="btnConsole">Open AegisShield Antivirus</button>
+    </div>
+  </div>
+
+  <script src="blocked.js"></script>
+</body>
+</html>

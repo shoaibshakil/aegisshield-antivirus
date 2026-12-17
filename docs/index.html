@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>AegisShield Antivirus (Beta) — Windows Edition</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-deep: #060a13;
+      --bg-surface: #0b1222;
+      --bg-card: rgba(15, 23, 42, 0.78);
+      --border: rgba(56, 189, 248, 0.18);
+      --border-strong: rgba(56, 189, 248, 0.4);
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --accent-cyan: #22d3ee;
+      --accent-emerald: #10b981;
+      --accent-amber: #f59e0b;
+      --accent-blue: #3b82f6;
+      --radius: 16px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(circle at 15% 10%, rgba(34, 211, 238, 0.12), transparent 40%),
+        radial-gradient(circle at 85% 20%, rgba(59, 130, 246, 0.12), transparent 45%),
+        var(--bg-deep);
+      color: var(--text-main);
+      line-height: 1.6;
+      min-block-size: 100dvb;
+    }
+
+    a {
+      color: var(--accent-cyan);
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+
+    .container {
+      inline-size: min(1160px, 100% - 2rem);
+      margin-inline: auto;
+    }
+
+    /* Sticky Top Navigation */
+    .topbar {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 20;
+      backdrop-filter: blur(12px);
+      background: rgba(6, 10, 19, 0.85);
+      border-block-end: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: safe center;
+      justify-content: space-between;
+      gap: 0.75rem 1.5rem;
+      padding-block: 0.85rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--text-main);
+    }
+
+    .beta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #fde68a;
+      background: rgba(245, 158, 11, 0.16);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+    }
+
+    .nav-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+      font-size: 0.9rem;
+    }
+    .nav-links a {
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+    .nav-links a:hover {
+      color: var(--text-main);
+    }
+
+    /* Hero Section */
+    .hero {
+      padding-block: clamp(2.5rem, 5vw, 4.5rem) clamp(2rem, 4vw, 3rem);
+      text-align: center;
+    }
+
+    .hero h1 {
+      font-size: clamp(2rem, 1.3rem + 3vw, 3.25rem);
+      line-height: 1.15;
+      margin-block: 0.9rem 1rem;
+      letter-spacing: -0.02em;
+    }
+
+    .hero-gradient {
+      background: linear-gradient(120deg, #e2e8f0 10%, var(--accent-cyan) 55%, var(--accent-emerald) 95%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .hero p {
+      max-inline-size: 66ch;
+      margin-inline: auto;
+      color: var(--text-muted);
+      font-size: clamp(1rem, 0.9rem + 0.4vw, 1.125rem);
+    }
+
+    .beta-notice {
+      max-inline-size: 74ch;
+      margin: 1.5rem auto;
+      padding: 0.9rem 1.15rem;
+      border-radius: 12px;
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fde68a;
+      font-size: 0.9rem;
+      text-align: start;
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.85rem;
+      margin-block-start: 1.75rem;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      padding: 0.75rem 1.35rem;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      transition: transform 0.16s ease, background-color 0.16s ease;
+    }
+    .btn:hover {
+      text-decoration: none;
+      transform: translateY(-1px);
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent-blue), #0284c7);
+      color: #ffffff;
+      border: 1px solid rgba(56, 189, 248, 0.5);
+    }
+    .btn-secondary {
+      background: rgba(15, 23, 42, 0.9);
+      color: var(--text-main);
+      border: 1px solid var(--border-strong);
+    }
+
+    /* Section Layout */
+    section {
+      padding-block: clamp(2rem, 4vw, 3.25rem);
+      border-block-start: 1px solid rgba(148, 163, 184, 0.1);
+    }
+
+    .section-head {
+      margin-block-end: 1.5rem;
+    }
+    .section-head h2 {
+      font-size: clamp(1.35rem, 1.1rem + 1.1vw, 1.9rem);
+      margin-block: 0 0.4rem;
+    }
+    .section-head p {
+      color: var(--text-muted);
+      margin: 0;
+    }
+
+    /* Screenshots Grid */
+    .shot-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 1.25rem;
+    }
+
+    .shot-card {
+      margin: 0;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: clip;
+    }
+
+    .shot-card img {
+      display: block;
+      inline-size: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      background: #020617;
+    }
+
+    .shot-card figcaption {
+      padding: 0.9rem 1.1rem;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      border-block-start: 1px solid var(--border);
+    }
+    .shot-card figcaption strong {
+      color: var(--text-main);
+      display: block;
+      margin-block-end: 0.2rem;
+    }
+
+    /* Feature Bento Cards with Subgrid Alignment */
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      grid-template-rows: auto;
+      gap: 1rem;
+    }
+
+    .card-wrapper {
+      container: feature-card / inline-size;
+    }
+
+    .feature-card {
+      block-size: 100%;
+      display: grid;
+      grid-template-rows: auto auto 1fr;
+      gap: 0.55rem;
+      padding: 1.2rem;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .feature-tag {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: var(--accent-emerald);
+      letter-spacing: 0.04em;
+    }
+
+    .feature-card h3 {
+      margin: 0;
+      font-size: clamp(1rem, 3.5cqi, 1.18rem);
+      color: var(--text-main);
+    }
+
+    .feature-card p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    /* How-To Guide Steps */
+    .guide-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1rem;
+      padding: 0;
+      margin: 0;
+      list-style: none;
+    }
+
+    .guide-step {
+      padding: 1.15rem;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .guide-num {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--accent-cyan);
+      margin-block-end: 0.35rem;
+    }
+
+    .guide-step h3 {
+      margin: 0 0 0.45rem;
+      font-size: 1.05rem;
+    }
+
+    .guide-step p {
+      margin: 0;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.85em;
+      padding: 0.1rem 0.35rem;
+      border-radius: 5px;
+      background: rgba(30, 41, 59, 0.85);
+      color: #e2e8f0;
+    }
+
+    footer {
+      border-block-start: 1px solid var(--border);
+      padding-block: 1.5rem;
+      color: var(--text-muted);
+      font-size: 0.85rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <span>🛡️ AegisShield Antivirus</span>
+        <span class="beta-pill">BETA · v2.6.0-beta.1</span>
+      </div>
+      <nav class="nav-links" aria-label="Primary sections">
+        <a href="#screenshots">Screenshots</a>
+        <a href="#features">Features</a>
+        <a href="#installer">Smart Installer</a>
+        <a href="#guide">User Guide</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero" style="border-block-start: none;">
+      <span class="beta-pill">PUBLIC BETA · ACTIVE TESTING BUILD</span>
+      <h1><span class="hero-gradient">Offline-First Windows Defense,</span><br />Smart USB &amp; Network Protection</h1>
+      <p>
+        Built for low-RAM &amp; low-CPU performance on Windows 10/11 with genuine PE binary inspection,
+        bidirectional USB &amp; phone malware blocking, in-RAM DNS phishing protection, SSD/NVMe wear safety,
+        and seamless Microsoft Defender coexistence.
+      </p>
+
+      <div class="beta-notice" role="note">
+        <strong>Beta Testing Disclaimer:</strong> This project is in <strong>Beta and still in testing</strong>.
+        Unsigned beta installers may trigger a Windows SmartScreen prompt on first launch; verify source code directly in the repository
+        and run <code>Trust-With-Defender.bat</code> as Administrator for smooth Dual-Guard Defender coexistence.
+      </div>
+
+      <div class="cta-row">
+        <a id="download-btn" class="btn btn-primary" href="https://github.com/shoaibshakil/aegisshield-antivirus/releases/latest">Download Beta Setup (.exe)</a>
+        <a class="btn btn-secondary" href="#guide">Read Feature Guide</a>
+        <a id="bug-btn" class="btn btn-secondary" href="https://github.com/shoaibshakil/aegisshield-antivirus/issues/new/choose">Report a Beta Bug</a>
+      </div>
+    </section>
+
+    <section id="screenshots">
+      <div class="section-head">
+        <h2>Obsidian 3D UI Screenshots</h2>
+        <p>Lightweight hardware-friendly dark interface with instant posture scoring and telemetry.</p>
+      </div>
+      <div class="shot-grid">
+        <figure class="shot-card">
+          <img src="screenshots/scanner-dashboard.png" alt="AegisShield Command Scanner Main Dashboard" />
+          <figcaption>
+            <strong>Command Scanner Dashboard</strong>
+            Displays Security Health Score, 5/5 Core Shield status, 7-day Auto-Scan timer, Auto-Clean state, and quick scan triggers.
+          </figcaption>
+        </figure>
+        <figure class="shot-card">
+          <img src="screenshots/core-shields.png" alt="AegisShield Core Shields and Defender Coexistence" loading="lazy" />
+          <figcaption>
+            <strong>Core Shields &amp; Microsoft Defender Dual-Guard</strong>
+            Toggle File, Behavior, Ransomware, Web, USB/Phone Shield, Eco-Throttle, and Defender Controlled Folder Access sync.
+          </figcaption>
+        </figure>
+        <figure class="shot-card">
+          <img src="screenshots/network-guard.png" alt="AegisShield Network Guard and Bandwidth Hog Inspector" loading="lazy" />
+          <figcaption>
+            <strong>Network Guard &amp; Bandwidth Hog Inspector</strong>
+            Spot new/unrecognized LAN devices, live upload/download speed, ping latency, and heavy socket consumers.
+          </figcaption>
+        </figure>
+        <figure class="shot-card">
+          <img src="screenshots/system-advisor.png" alt="AegisShield System Advisor and Hardening" loading="lazy" />
+          <figcaption>
+            <strong>System Advisor &amp; Policy Hardening</strong>
+            Audits Windows UAC, SMBv1, RDP port exposure, and Firewall posture with one-click allowlisted remediation.
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="section-head">
+        <h2>Core Protection Features</h2>
+        <p>Full offline protection powered by static PE analysis, heuristics, behavior telemetry, and optional cloud verification.</p>
+      </div>
+      <div class="feature-grid">
+        <div class="card-wrapper">
+          <article class="feature-card">
+            <span class="feature-tag">100% Offline Engine</span>
+            <h3>PE, Heuristic &amp; Anti-Bypass Scanner</h3>
+            <p>Detects masked <code>MZ</code> headers inside fake media/doc extensions, 50 MB+ binary-padded executables, and <code>^</code>/backtick script obfuscation while ignoring benign <code>.git</code> zlib objects.</p>
+          </article>
+        </div>
+        <div class="card-wrapper">
+          <article class="feature-card">
+            <span class="feature-tag">Two-Way Hardware Guard</span>
+            <h3>USB &amp; Mobile Phone Shield</h3>
+            <p>Scans incoming USB drives for worms and BadUSB composite Keyboard+Storage risks, and attaches live drive watchers to stop PC malware spreading onto connected phones or SD storage.</p>
+          </article>
+        </div>
+        <div class="card-wrapper">
+          <span class="feature-tag">Zero History Reads</span>
+            <h3>Background DNS &amp; Web Verifier</h3>
+            <p>Monitors Windows' in-RAM DNS cache every 60s for typosquatted login clones, Punycode homographs, and tunnel phishers, auto-sinkholing malicious domains system-wide.</p>
+          </article>
+        </div>
+        <div class="card-wrapper">
+          <article class="feature-card">
+            <span class="feature-tag">Wi-Fi &amp; Bandwidth</span>
+            <h3>Network Guard &amp; Slowdown Inspector</h3>
+            <p>Shows real-time KB/s throughput, router latency, socket-hogging apps, and unrecognized LAN devices with one-click Windows Firewall IP blocking.</p>
+          </article>
+        </div>
+        <div class="card-wrapper">
+          <article class="feature-card">
+            <span class="feature-tag">SSD / NVMe Safe</span>
+            <h3>Wear-Protected Optimizer &amp; Vault</h3>
+            <p>Automatically detects SSD/NVMe vs. HDD so cleanup avoids NAND flash wear amplification, isolates threats in AES-256-GCM containers, and protects installed IDEs.</p>
+          </article>
+        </div>
+        <div class="card-wrapper">
+          <article class="feature-card">
+            <span class="feature-tag">Signature Verified</span>
+            <h3>Authenticode Process Watchdog</h3>
+            <p>Verifies digital signatures on binaries executing from <code>Temp</code>, <code>Roaming</code>, or <code>Public</code> so spoofed publisher names are caught while core OS processes stay locked.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="installer">
+      <div class="section-head">
+        <h2>Smart Setup Installer Behavior</h2>
+        <p>Engineered for custom install folders, clean updates, and zero leftover data leaks.</p>
+      </div>
+      <div class="feature-grid">
+        <div class="card-wrapper">
+          <article class="feature-card">
+            <span class="feature-tag">Custom Location</span>
+            <h3>Install Anywhere You Prefer</h3>
+            <p>Choose any drive or custom folder during installation (<code>D:\Apps\AegisShield</code>, etc.) without forced <code>C:</code> drive paths.</p>
+          </article>
+        </div>
+        <div class="card-wrapper">
+          <article class="feature-card">
+            <span class="feature-tag">User Choice</span>
+            <h3>Optional Desktop &amp; Startup</h3>
+            <p>Pick with checkboxes whether to place an icon on your Desktop (Home Screen) and whether to enable silent Windows startup.</p>
+          </article>
+        </div>
+        <div class="card-wrapper">
+          <article class="feature-card">
+            <span class="feature-tag">Smart Upgrade</span>
+            <h3>Same-Folder Beta Updates</h3>
+            <p>Running a newer Setup Wizard automatically targets your saved <code>InstallLocation</code> in Registry, keeping your Quarantine Vault and settings intact.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="guide">
+      <div class="section-head">
+        <h2>Quick Step-by-Step User Guide</h2>
+        <p>Everything you need to get started safely in under two minutes.</p>
+      </div>
+      <ol class="guide-list">
+        <li class="guide-step">
+          <span class="guide-num">STEP 01 · INSTALL</span>
+          <h3>Run Setup Wizard</h3>
+          <p>Launch <code>AegisShield-Setup-2.6.0-beta.1.exe</code>, choose your custom install folder, select your Desktop Shortcut &amp; Startup preferences, and finish setup.</p>
+        </li>
+        <li class="guide-step">
+          <span class="guide-num">STEP 02 · DEFENDER SYNC</span>
+          <h3>Pair With Microsoft Defender</h3>
+          <p>Open <strong>Core Shields → Sync Now</strong> (or run <code>Trust-With-Defender.bat</code> as Admin) so Defender Controlled Folder Access trusts AegisShield cleanly.</p>
+        </li>
+        <li class="guide-step">
+          <span class="guide-num">STEP 03 · SCHEDULE</span>
+          <h3>Set Auto-Scan &amp; Exclusions</h3>
+          <p>Click <strong>Auto-Scan</strong> on the main dashboard to configure a 7-day or custom sweep schedule and add developer build folders to your exclusion list.</p>
+        </li>
+        <li class="guide-step">
+          <span class="guide-num">STEP 04 · HARDWARE &amp; LAN</span>
+          <h3>Verify USB, Phones &amp; Network</h3>
+          <p>Plug in any phone or USB drive and check <strong>Core Shields → Verify Connected USB &amp; Phones</strong>, or open <strong>Network Guard</strong> to spot bandwidth hogs and unknown Wi-Fi devices.</p>
+        </li>
+      </ol>
+    </section>
+
+    <footer>
+      <span>🛡️ AegisShield Antivirus Windows Edition · Beta Build (`v2.6.0-beta.1`)</span>
+      <span>MIT License · Built with React, Electron &amp; Offline Security Telemetry</span>
+    </footer>
+  </main>
+  <script>
+    (function () {
+      var host = window.location.hostname;
+      var parts = window.location.pathname.split('/').filter(Boolean);
+      if (host.endsWith('.github.io') && parts.length >= 1) {
+        var owner = host.split('.')[0];
+        var repo = parts[0];
+        var base = 'https://github.com/' + owner + '/' + repo;
+        var dl = document.getElementById('download-btn');
+        var bug = document.getElementById('bug-btn');
+        if (dl) dl.href = base + '/releases/latest';
+        if (bug) bug.href = base + '/issues/new/choose';
+      }
+    })();
+  </script>
+</body>
+</html>

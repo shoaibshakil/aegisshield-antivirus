@@ -1,0 +1,15 @@
+node_modules/
+build/*
+!build/installer.nsh
+dist/
+release/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+data/
+*.quar
+electron/server-bundle.mjs
+.aistudio/
+

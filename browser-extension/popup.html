@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>AegisShield Web Guard</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 300px;
+      background: #020617;
+      color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 16px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .badge-icon {
+      width: 28px;
+      height: 28px;
+      background: rgba(37, 99, 235, 0.2);
+      border: 1px solid rgba(59, 130, 246, 0.4);
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #60a5fa;
+      font-weight: bold;
+    }
+    h2 { font-size: 14px; font-weight: 700; color: #f8fafc; }
+    .status-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(16, 185, 129, 0.15);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+      color: #34d399;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 6px;
+      margin-bottom: 14px;
+    }
+    .status-pill.offline {
+      background: rgba(245, 158, 11, 0.15);
+      border-color: rgba(245, 158, 11, 0.3);
+      color: #fbbf24;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .info {
+      font-size: 11px;
+      color: #94a3b8;
+      line-height: 1.4;
+      margin-bottom: 16px;
+    }
+    button {
+      width: 100%;
+      background: #2563eb;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #1d4ed8; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="badge-icon">&#128737;</div>
+    <div>
+      <h2>AegisShield Web Guard</h2>
+      <span style="font-size: 10px; color: #64748b; font-family: monospace;">Manifest V3 Engine</span>
+    </div>
+  </div>
+
+  <div class="status-pill" id="statusPill">
+    <div class="dot"></div>
+    <span id="statusText">Connecting to AegisShield...</span>
+  </div>
+
+  <p class="info">
+    Autonomous real-time URL inspection is actively monitoring all visited websites, filtering credential clone portals, and stopping malware droppers before they execute.
+  </p>
+
+  <button id="openApp">Open Desktop Antivirus</button>
+
+  <script src="popup.js"></script>
+</body>
+</html>

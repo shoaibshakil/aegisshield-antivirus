@@ -1,0 +1,572 @@
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, Notification } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { spawn } = require('child_process');
+const http = require('http');
+
+// Register AppUserModelID so Windows Taskbar pins and displays the native Cyber Shield icon
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.aegisshield.antivirus');
+}
+
+// Single Instance Lock: prevents duplicate background processes, port 3000 conflicts, and excessive RAM
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+  process.exit(0);
+}
+
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+});
+
+// Dedicated Local Storage Resolver for Electron (keeps 0 bytes of cache or updates on C: drive)
+function resolveDataDir() {
+  if (process.env.AEGIS_DATA_DIR && process.env.AEGIS_DATA_DIR.trim()) {
+    return path.resolve(process.env.AEGIS_DATA_DIR);
+  }
+  const projectRoot = path.join(__dirname, '..');
+  if (fs.existsSync(path.join(projectRoot, 'package.json')) || fs.existsSync(path.join(projectRoot, 'server.ts'))) {
+    return path.join(projectRoot, 'data');
+  }
+  const repoRoot = path.resolve(projectRoot, '..', '..');
+  if (fs.existsSync(path.join(repoRoot, 'package.json')) || fs.existsSync(path.join(repoRoot, 'server.ts'))) {
+    return path.join(repoRoot, 'data');
+  }
+  const exeDir = path.dirname(process.execPath);
+  try {
+    fs.accessSync(exeDir, fs.constants.W_OK);
+    return path.join(exeDir, 'data');
+  } catch {
+    const localBase = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    return path.join(localBase, 'AegisShield-Data');
+  }
+}
+
+const DATA_DIR = resolveDataDir();
+if (!fs.existsSync(DATA_DIR)) {
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch {}
+}
+process.env.AEGIS_DATA_DIR = DATA_DIR;
+
+// Redirect Electron runtime cache/GPUCache/storage off C: drive into local data directory
+const electronUserData = path.join(DATA_DIR, 'electron');
+if (!fs.existsSync(electronUserData)) {
+  try { fs.mkdirSync(electronUserData, { recursive: true }); } catch {}
+}
+app.setPath('userData', electronUserData);
+
+// Enforce strict disk cache caps on Chromium/Electron to permanently prevent multi-gigabyte cache inflation
+app.commandLine.appendSwitch('disk-cache-size', '52428800'); // 50 MB hard disk cache limit
+app.commandLine.appendSwitch('media-cache-size', '26214400'); // 25 MB media cache limit
+app.commandLine.appendSwitch('disable-gpu-shader-disk-cache'); // Stop runaway GPU shader cache files
+
+// Automatically prune overgrown caches if they ever exceed 100 MB
+function pruneOvergrownCaches(userDataDir) {
+  try {
+    const targets = ['Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache'];
+    for (const t of targets) {
+      const p = path.join(userDataDir, t);
+      if (fs.existsSync(p)) {
+        try {
+          let size = 0;
+          const walk = (d) => {
+            const ents = fs.readdirSync(d, { withFileTypes: true });
+            for (const e of ents) {
+              const full = path.join(d, e.name);
+              if (e.isDirectory()) walk(full);
+              else if (e.isFile()) size += fs.statSync(full).size;
+            }
+          };
+          walk(p);
+          if (size > 80 * 1024 * 1024) {
+            fs.rmSync(p, { recursive: true, force: true });
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
+pruneOvergrownCaches(electronUserData);
+
+let mainWindow = null;
+let tray = null;
+let serverProcess = null;
+const SERVER_PORT = 3000;
+
+function checkServerReady(port, callback, attempts = 0) {
+  if (attempts > 60) {
+    return callback(new Error('Server start timeout'));
+  }
+
+  const req = http.get(`http://127.0.0.1:${port}/api/ai/status`, (res) => {
+    if (res.statusCode === 200 || res.statusCode === 304) {
+      callback(null);
+    } else {
+      setTimeout(() => checkServerReady(port, callback, attempts + 1), 500);
+    }
+  });
+
+  req.on('error', () => {
+    setTimeout(() => checkServerReady(port, callback, attempts + 1), 500);
+  });
+}
+
+function startBackendServer(callback) {
+  // First check if server is already running
+  checkServerReady(SERVER_PORT, (err) => {
+    if (!err) {
+      console.log('Backend server is already running.');
+      return callback();
+    }
+
+    console.log('Spawning AegisShield native backend server...');
+    const projectRoot = path.join(__dirname, '..');
+    const bundlePath = path.join(__dirname, 'server-bundle.mjs');
+
+    if (fs.existsSync(bundlePath)) {
+      // In standalone mode: use the Electron runtime itself as Node!
+      serverProcess = spawn(process.execPath, [bundlePath], {
+        cwd: projectRoot,
+        stdio: 'inherit',
+        env: {
+          ...process.env,
+          AEGIS_DATA_DIR: DATA_DIR,
+          ELECTRON_RUN_AS_NODE: '1',
+          PORT: SERVER_PORT.toString(),
+          NODE_ENV: 'production',
+          NODE_OPTIONS: '--max-old-space-size=128',
+        },
+      });
+    } else {
+      serverProcess = spawn('npx', ['tsx', 'server.ts'], {
+        cwd: projectRoot,
+        shell: true,
+        stdio: 'inherit',
+        env: {
+          ...process.env,
+          AEGIS_DATA_DIR: DATA_DIR,
+          PORT: SERVER_PORT.toString(),
+          NODE_OPTIONS: '--max-old-space-size=128',
+        },
+      });
+    }
+
+    checkServerReady(SERVER_PORT, callback);
+  });
+}
+
+const isStartupHidden =
+  process.argv.includes('--hidden') ||
+  process.argv.includes('--background') ||
+  process.argv.includes('--startup') ||
+  process.argv.includes('-s');
+
+function trimWorkingSet() {
+  try {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: SERVER_PORT,
+        path: '/api/windows/trim-memory',
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      },
+      () => {}
+    );
+    req.on('error', () => {});
+    req.end();
+  } catch {}
+}
+
+function createWindow() {
+  const icoPath = path.join(__dirname, 'icon.ico');
+  const pngPath = path.join(__dirname, 'icon.png');
+  const appIcon = fs.existsSync(icoPath) ? icoPath : (fs.existsSync(pngPath) ? pngPath : undefined);
+
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 1024,
+    minHeight: 700,
+    title: 'AegisShield Antivirus - Windows Edition',
+    backgroundColor: '#020617',
+    icon: appIcon,
+    show: false,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+    },
+  });
+
+  mainWindow.removeMenu();
+  Menu.setApplicationMenu(null);
+
+  // Security Lock: block arbitrary new windows or navigation outside AegisShield local UI
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:') {
+        shell.openExternal(url);
+      }
+    } catch {}
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    try {
+      const parsed = new URL(targetUrl);
+      const isAppOrigin =
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+        Number(parsed.port || SERVER_PORT) === SERVER_PORT;
+      if (!isAppOrigin) {
+        event.preventDefault();
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
+
+  mainWindow.on('page-title-updated', (e) => {
+    e.preventDefault();
+  });
+
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
+    console.log(`Page failed to load: ${errorDescription} (${errorCode}). Retrying...`);
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.loadURL(`http://127.0.0.1:${SERVER_PORT}`);
+      }
+    }, 1000);
+  });
+
+  mainWindow.loadURL(`http://127.0.0.1:${SERVER_PORT}`);
+
+  mainWindow.once('ready-to-show', () => {
+    if (!isStartupHidden) {
+      mainWindow.show();
+    } else {
+      console.log('AegisShield initialized quietly in Windows background system tray.');
+      trimWorkingSet();
+    }
+
+    if (Notification.isSupported()) {
+      new Notification({
+        title: isStartupHidden ? 'AegisShield Silent Background Guard' : 'AegisShield Antivirus Active',
+        body: isStartupHidden
+          ? 'Real-time shields running in background with zero-lag optimization.'
+          : 'Real-time Windows defense shields and memory guard armed.',
+      }).show();
+    }
+
+    if (isStartupHidden) {
+      setTimeout(() => {
+        http.get(`http://127.0.0.1:${SERVER_PORT}/api/windows/boot-scan`, (res) => {
+          let data = '';
+          res.on('data', (c) => (data += c));
+          res.on('end', () => {
+            try {
+              const b = JSON.parse(data);
+              if (b.threatsFound > 0 && Notification.isSupported()) {
+                new Notification({
+                  title: '⚠️ AegisShield Boot Security Alert',
+                  body: `Isolated ${b.threatsFound} startup threat(s) during boot scan! Click to review.`,
+                }).show();
+              }
+            } catch {}
+          });
+        }).on('error', () => {});
+      }, 5500);
+    }
+  });
+
+  mainWindow.on('hide', () => {
+    trimWorkingSet();
+    try {
+      const os = require('os');
+      os.setPriority(process.pid, os.constants.priority.PRIORITY_BELOW_NORMAL || 10);
+    } catch {}
+  });
+
+  mainWindow.on('show', () => {
+    try {
+      const os = require('os');
+      os.setPriority(process.pid, os.constants.priority.PRIORITY_NORMAL || 0);
+    } catch {}
+  });
+
+  mainWindow.on('close', (event) => {
+    if (!app.isQuitting) {
+      // Check if user disabled "Run in Background (Minimize to Tray)"
+      let runInBackground = true;
+      try {
+        const configPath = path.join(DATA_DIR, 'config.json');
+        if (fs.existsSync(configPath)) {
+          const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+          if (cfg.runInBackground === false) {
+            runInBackground = false;
+          }
+        }
+      } catch {}
+
+      if (runInBackground) {
+        event.preventDefault();
+        mainWindow.hide();
+      } else {
+        // User explicitly turned off background tray mode: quit cleanly
+        app.isQuitting = true;
+        app.quit();
+      }
+    }
+  });
+}
+
+function createTray() {
+  const icoPath = path.join(__dirname, 'icon.ico');
+  const pngPath = path.join(__dirname, 'icon.png');
+  let icon = null;
+
+  try {
+    if (fs.existsSync(icoPath)) {
+      icon = nativeImage.createFromPath(icoPath).resize({ width: 16, height: 16 });
+    }
+  } catch {}
+
+  if (!icon || icon.isEmpty()) {
+    try {
+      if (fs.existsSync(pngPath)) {
+        icon = nativeImage.createFromPath(pngPath).resize({ width: 16, height: 16 });
+      }
+    } catch {}
+  }
+
+  if (!icon || icon.isEmpty()) {
+    icon = nativeImage.createFromBuffer(
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAiSURBVDhPY/wPBAwUACYGaoDBMIARpwE0wDCqgUEMoBgAAN7bAgM2FmHRAAAAAElFTkSuQmCC', 'base64')
+    );
+  }
+
+  tray = new Tray(icon);
+  tray.setToolTip('AegisShield Antivirus - Active Windows Protection (Zero-Lag Mode)');
+
+  const updateTrayMenu = () => {
+    let openAtLogin = false;
+    try {
+      openAtLogin = app.getLoginItemSettings().openAtLogin;
+    } catch {}
+
+    const contextMenu = Menu.buildFromTemplate([
+      {
+        label: 'Open AegisShield Antivirus',
+        click: () => {
+          if (mainWindow) {
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        },
+      },
+      {
+        label: 'Trim RAM Working Set',
+        click: () => {
+          trimWorkingSet();
+          if (Notification.isSupported()) {
+            new Notification({
+              title: 'AegisShield RAM Compacted',
+              body: 'Inactive memory pages released to Windows.',
+            }).show();
+          }
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Start with Windows (Silent Guard)',
+        type: 'checkbox',
+        checked: openAtLogin,
+        click: (item) => {
+          try {
+            app.setLoginItemSettings({
+              openAtLogin: item.checked,
+              args: ['--hidden'],
+            });
+            const req = http.request(
+              {
+                hostname: '127.0.0.1',
+                port: SERVER_PORT,
+                path: '/api/windows/startup-settings',
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+              },
+              () => {}
+            );
+            req.on('error', () => {});
+            req.write(JSON.stringify({ enabled: item.checked }));
+            req.end();
+          } catch {}
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Quit AegisShield',
+        click: () => {
+          app.isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+    tray.setContextMenu(contextMenu);
+  };
+
+  updateTrayMenu();
+
+  tray.on('click', () => {
+    if (mainWindow) {
+      if (mainWindow.isVisible()) {
+        mainWindow.focus();
+      } else {
+        mainWindow.show();
+      }
+    }
+  });
+
+  tray.on('double-click', () => {
+    if (mainWindow) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
+function syncCleanWindowsStartup() {
+  try {
+    const { execFileSync } = require('child_process');
+    let exePath = process.execPath;
+    if (!exePath.toLowerCase().endsWith('aegisshield.exe')) {
+      const candidates = [
+        path.join(__dirname, '..', '..', 'release', 'AegisShield-Win64', 'AegisShield.exe'),
+        path.join(__dirname, '..', 'release', 'AegisShield-Win64', 'AegisShield.exe'),
+        path.join(process.cwd(), 'release', 'AegisShield-Win64', 'AegisShield.exe'),
+      ];
+      for (const c of candidates) {
+        if (fs.existsSync(c)) {
+          exePath = path.resolve(c);
+          break;
+        }
+      }
+    }
+
+    const q = String.fromCharCode(34);
+    const expectedValue = q + exePath + q + ' --hidden';
+
+    // Query first so we do zero registry/task modifications on normal boots (keeps Defender quiet)
+    try {
+      const current = execFileSync(
+        'reg.exe',
+        ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', 'AegisShield Antivirus'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+      if (current && current.includes(expectedValue)) {
+        return;
+      }
+    } catch {}
+
+    // Purge legacy duplicates only if they actually exist
+    for (const legacyName of ['AegisShield', 'AegisShield.exe']) {
+      try {
+        execFileSync('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', legacyName], { stdio: 'ignore' });
+        execFileSync('reg.exe', ['delete', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', legacyName, '/f'], { stdio: 'ignore' });
+      } catch {}
+    }
+
+    // Remove redundant shortcut from Startup folder so Task Manager shows exactly ONE entry
+    try {
+      const startupFolder = path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
+      if (fs.existsSync(startupFolder)) {
+        for (const file of fs.readdirSync(startupFolder)) {
+          if (file.toLowerCase().includes('aegis')) {
+            try { fs.unlinkSync(path.join(startupFolder, file)); } catch {}
+          }
+        }
+      }
+    } catch {}
+
+    // Register the single canonical registry entry with clean standard quotes and single backslashes
+    execFileSync('reg.exe', [
+      'add',
+      'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+      '/v', 'AegisShield Antivirus',
+      '/t', 'REG_SZ',
+      '/d', expectedValue,
+      '/f',
+    ], { stdio: 'ignore' });
+
+    // Friendly App Metadata for Windows Task Manager
+    try {
+      execFileSync('reg.exe', [
+        'add',
+        'HKCU\\Software\\Classes\\Applications\\AegisShield.exe',
+        '/v', 'FriendlyAppName',
+        '/t', 'REG_SZ',
+        '/d', 'AegisShield Antivirus',
+        '/f',
+      ], { stdio: 'ignore' });
+      execFileSync('reg.exe', [
+        'add',
+        'HKCU\\Software\\Classes\\Applications\\AegisShield.exe',
+        '/v', 'ApplicationCompany',
+        '/t', 'REG_SZ',
+        '/d', 'AegisShield Security',
+        '/f',
+      ], { stdio: 'ignore' });
+    } catch {}
+  } catch (e) {
+    console.warn('Startup sync note:', e.message);
+  }
+}
+
+// App lifecycle
+app.whenReady().then(() => {
+  // 1. Immediately create system tray icon so user sees AegisShield running from the first second of boot
+  createTray();
+
+  // 2. Synchronize clean Windows Startup registration
+  syncCleanWindowsStartup();
+
+  // 3. Start backend server and create window
+  startBackendServer(() => {
+    createWindow();
+  });
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    } else if (mainWindow) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+});
+
+app.on('before-quit', () => {
+  app.isQuitting = true;
+  if (serverProcess) {
+    serverProcess.kill();
+  }
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    // Keep running in tray on Windows unless user selects quit
+  }
+});
