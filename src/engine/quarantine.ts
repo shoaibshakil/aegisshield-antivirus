@@ -8,7 +8,9 @@ import type { QuarantineItem, ScanResult } from './types.ts';
 
 const DB_NAME = 'AegisShield_Security_DB';
 const STORE_NAME = 'quarantine_vault';
-const DB_VERSION = 1;
+const KEY_STORE = 'vault_keys';
+const VAULT_KEY_ID = 'primary_aes_256_gcm';
+const DB_VERSION = 2;
 
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -18,6 +20,9 @@ function openDB(): Promise<IDBDatabase> {
       const db = (event.target as IDBOpenDBRequest).result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(KEY_STORE)) {
+        db.createObjectStore(KEY_STORE);
       }
     };
 
@@ -45,29 +50,35 @@ function base64ToBuffer(base64: string): ArrayBuffer {
 }
 
 /**
- * Derives a consistent AES-GCM key using Web Crypto
+ * Retrieves or generates a random, non-extractable 256-bit AES-GCM CryptoKey
+ * stored natively inside IndexedDB (never exported or hardcoded in source code).
  */
-async function getVaultEncryptionKey(salt: Uint8Array): Promise<CryptoKey> {
-  const baseKey = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode('AegisShield-Isolated-Quarantine-Key-2026'),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
+async function getOrCreateVaultKey(db: IDBDatabase): Promise<CryptoKey> {
+  const existing = await new Promise<CryptoKey | undefined>((resolve, reject) => {
+    const tx = db.transaction(KEY_STORE, 'readonly');
+    const req = tx.objectStore(KEY_STORE).get(VAULT_KEY_ID);
+    req.onsuccess = () => resolve(req.result as CryptoKey | undefined);
+    req.onerror = () => reject(req.error);
+  });
 
-  return await crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: salt as BufferSource,
-      iterations: 100000,
-      hash: 'SHA-256',
-    },
-    baseKey,
+  if (existing) {
+    return existing;
+  }
+
+  const generated = await crypto.subtle.generateKey(
     { name: 'AES-GCM', length: 256 },
-    false,
+    false, // Non-extractable key handle: JS cannot export raw key material
     ['encrypt', 'decrypt']
   );
+
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(KEY_STORE, 'readwrite');
+    const req = tx.objectStore(KEY_STORE).put(generated, VAULT_KEY_ID);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+
+  return generated;
 }
 
 /**
@@ -80,6 +91,8 @@ export async function quarantineThreat(fileResult: ScanResult): Promise<Quaranti
   let saltStr = '';
 
   const isPhysicalDiskFile = Boolean(fileResult.path && (fileResult.path.includes(':\\') || fileResult.path.includes(':/')));
+
+  const db = await openDB();
 
   // For physical Windows disk files, the physical AES-256 .quar vault on disk already isolates the binary.
   // We avoid storing full duplicate Base64 payloads in browser IndexedDB to prevent memory and disk bloating.
@@ -102,9 +115,8 @@ export async function quarantineThreat(fileResult: ScanResult): Promise<Quaranti
     }
 
     if (fileBuffer && fileBuffer.byteLength > 0) {
-      const salt = crypto.getRandomValues(new Uint8Array(16));
       const iv = crypto.getRandomValues(new Uint8Array(12));
-      const key = await getVaultEncryptionKey(salt);
+      const key = await getOrCreateVaultKey(db);
       const encrypted = await crypto.subtle.encrypt(
         { name: 'AES-GCM', iv },
         key,
@@ -112,7 +124,7 @@ export async function quarantineThreat(fileResult: ScanResult): Promise<Quaranti
       );
       encryptedBase64 = bufferToBase64(encrypted);
       ivStr = bufferToBase64(iv.buffer);
-      saltStr = bufferToBase64(salt.buffer);
+      saltStr = '';
     }
   }
 
@@ -129,9 +141,9 @@ export async function quarantineThreat(fileResult: ScanResult): Promise<Quaranti
     iv: ivStr,
     salt: saltStr,
     fileExtension: fileResult.extension,
+    keyMode: 'idb-nonextractable',
   };
 
-  const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
@@ -161,11 +173,14 @@ export async function getQuarantinedItems(): Promise<QuarantineItem[]> {
  * Restores (decrypts) a quarantined file and triggers safe download
  */
 export async function restoreQuarantinedItem(item: QuarantineItem): Promise<Blob> {
-  const saltBuffer = new Uint8Array(base64ToBuffer(item.salt));
+  if (!item.encryptedBase64 || !item.iv) {
+    throw new Error('Quarantine payload is stored in Windows disk vault or contains no encrypted bytes.');
+  }
+  const db = await openDB();
   const ivBuffer = new Uint8Array(base64ToBuffer(item.iv));
   const encryptedBuffer = base64ToBuffer(item.encryptedBase64);
 
-  const key = await getVaultEncryptionKey(saltBuffer);
+  const key = await getOrCreateVaultKey(db);
   const decrypted = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: ivBuffer },
     key,

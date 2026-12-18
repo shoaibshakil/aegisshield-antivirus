@@ -122,6 +122,7 @@ export interface QuarantineItem {
   iv: string;
   salt: string;
   fileExtension: string;
+  keyMode?: 'idb-nonextractable';
 }
 
 export interface ScanMetrics {
