@@ -25,23 +25,30 @@ app.on('second-instance', () => {
   }
 });
 
-// Dedicated Local Storage Resolver for Electron (keeps 0 bytes of cache or updates on C: drive)
+// Dedicated Local Storage Resolver for Electron (keeps 0 bytes of cache or updates on C: drive when installed on D:/custom drive)
 function resolveDataDir() {
   if (process.env.AEGIS_DATA_DIR && process.env.AEGIS_DATA_DIR.trim()) {
     return path.resolve(process.env.AEGIS_DATA_DIR);
   }
-  const projectRoot = path.join(__dirname, '..');
-  if (fs.existsSync(path.join(projectRoot, 'package.json')) || fs.existsSync(path.join(projectRoot, 'server.ts'))) {
-    return path.join(projectRoot, 'data');
-  }
-  const repoRoot = path.resolve(projectRoot, '..', '..');
-  if (fs.existsSync(path.join(repoRoot, 'package.json')) || fs.existsSync(path.join(repoRoot, 'server.ts'))) {
-    return path.join(repoRoot, 'data');
+  // Only treat __dirname/.. as a dev repository when running unpackaged (npm run desktop)
+  if (!app.isPackaged) {
+    const projectRoot = path.join(__dirname, '..');
+    if (fs.existsSync(path.join(projectRoot, 'server.ts'))) {
+      return path.join(projectRoot, 'data');
+    }
+    const repoRoot = path.resolve(projectRoot, '..', '..');
+    if (fs.existsSync(path.join(repoRoot, 'server.ts'))) {
+      return path.join(repoRoot, 'data');
+    }
   }
   const exeDir = path.dirname(process.execPath);
+  const exeDataDir = path.join(exeDir, 'data');
   try {
-    fs.accessSync(exeDir, fs.constants.W_OK);
-    return path.join(exeDir, 'data');
+    if (!fs.existsSync(exeDataDir)) {
+      fs.mkdirSync(exeDataDir, { recursive: true });
+    }
+    fs.accessSync(exeDataDir, fs.constants.W_OK);
+    return exeDataDir;
   } catch {
     const localBase = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
     return path.join(localBase, 'AegisShield-Data');
@@ -98,63 +105,148 @@ pruneOvergrownCaches(electronUserData);
 let mainWindow = null;
 let tray = null;
 let serverProcess = null;
+let lastServerError = null;
 const SERVER_PORT = 3000;
 
+function resolveUnpackedPath(targetPath) {
+  if (targetPath && targetPath.includes(`app.asar${path.sep}`)) {
+    const unpacked = targetPath.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+    if (fs.existsSync(unpacked)) {
+      return unpacked;
+    }
+  }
+  return targetPath;
+}
+
+function getBootSplashHtml(statusText, isError = false) {
+  const safeMsg = String(statusText || '').replace(/[<>&"]/g, (ch) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[ch]));
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>AegisShield Antivirus</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #060a13; color: #e2e8f0; font-family: "Segoe UI", system-ui, sans-serif; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .card { text-align: center; max-width: 460px; padding: 36px; border-radius: 18px; background: rgba(15, 23, 42, 0.85); border: 1px solid ${isError ? 'rgba(248,113,113,0.4)' : 'rgba(56,189,248,0.22)'}; box-shadow: 0 24px 60px rgba(0,0,0,0.55); }
+  .ring { width: 52px; height: 52px; margin: 0 auto 18px; border-radius: 999px; border: 3px solid rgba(56,189,248,0.2); border-top-color: ${isError ? '#f87171' : '#38bdf8'}; animation: spin 0.9s linear infinite; }
+  h2 { margin: 0 0 8px; font-size: 18px; font-weight: 700; color: #f8fafc; }
+  p { margin: 0; font-size: 13px; color: #94a3b8; line-height: 1.5; word-break: break-word; }
+  button { margin-top: 18px; background: #2563eb; color: #fff; border: 0; border-radius: 8px; padding: 9px 18px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="card">
+    ${isError ? '' : '<div class="ring"></div>'}
+    <h2>${isError ? 'AegisShield Engine Startup Alert' : 'AegisShield Antivirus'}</h2>
+    <p>${safeMsg}</p>
+  </div>
+</body>
+</html>`;
+}
+
+function probeServerOnce(port, callback) {
+  const req = http.get(`http://127.0.0.1:${port}/api/ai/status`, (res) => {
+    let body = '';
+    res.on('data', (chunk) => { body += chunk; });
+    res.on('end', () => {
+      callback(res.statusCode === 200 && (body.includes('offline') || body.includes('hasKey') || body.includes('status')));
+    });
+  });
+  req.setTimeout(600, () => {
+    req.destroy();
+    callback(false);
+  });
+  req.on('error', () => callback(false));
+}
+
 function checkServerReady(port, callback, attempts = 0) {
-  if (attempts > 60) {
-    return callback(new Error('Server start timeout'));
+  if (lastServerError) {
+    return callback(lastServerError);
+  }
+  if (attempts > 120) {
+    return callback(new Error('Server start timeout (30s)'));
   }
 
-  const req = http.get(`http://127.0.0.1:${port}/api/ai/status`, (res) => {
-    if (res.statusCode === 200 || res.statusCode === 304) {
+  probeServerOnce(port, (ready) => {
+    if (ready) {
       callback(null);
     } else {
-      setTimeout(() => checkServerReady(port, callback, attempts + 1), 500);
+      setTimeout(() => checkServerReady(port, callback, attempts + 1), 250);
     }
-  });
-
-  req.on('error', () => {
-    setTimeout(() => checkServerReady(port, callback, attempts + 1), 500);
   });
 }
 
 function startBackendServer(callback) {
-  // First check if server is already running
-  checkServerReady(SERVER_PORT, (err) => {
-    if (!err) {
+  lastServerError = null;
+  // Fast 1-shot check: only skip spawning if an AegisShield server is already alive
+  probeServerOnce(SERVER_PORT, (alreadyRunning) => {
+    if (alreadyRunning) {
       console.log('Backend server is already running.');
-      return callback();
+      return callback(null);
     }
 
+    lastServerError = null;
     console.log('Spawning AegisShield native backend server...');
     const projectRoot = path.join(__dirname, '..');
-    const bundlePath = path.join(__dirname, 'server-bundle.mjs');
+    const bundlePath = resolveUnpackedPath(path.join(__dirname, 'server-bundle.mjs'));
+    // Always use a real directory on disk for child_process cwd (never an .asar file path)
+    const realCwd = app.isPackaged ? path.dirname(process.execPath) : projectRoot;
+    const logPath = path.join(DATA_DIR, 'backend.log');
 
     if (fs.existsSync(bundlePath)) {
-      // In standalone mode: use the Electron runtime itself as Node!
-      serverProcess = spawn(process.execPath, [bundlePath], {
-        cwd: projectRoot,
-        stdio: 'inherit',
-        env: {
-          ...process.env,
-          AEGIS_DATA_DIR: DATA_DIR,
-          ELECTRON_RUN_AS_NODE: '1',
-          PORT: SERVER_PORT.toString(),
-          NODE_ENV: 'production',
-          NODE_OPTIONS: '--max-old-space-size=128',
-        },
-      });
+      let logFd = 'ignore';
+      try {
+        logFd = fs.openSync(logPath, 'w');
+      } catch {}
+
+      try {
+        serverProcess = spawn(process.execPath, [bundlePath], {
+          cwd: realCwd,
+          windowsHide: true,
+          stdio: ['ignore', logFd, logFd],
+          env: {
+            ...process.env,
+            AEGIS_DATA_DIR: DATA_DIR,
+            ELECTRON_RUN_AS_NODE: '1',
+            PORT: SERVER_PORT.toString(),
+            NODE_ENV: 'production',
+            NODE_OPTIONS: '--max-old-space-size=128',
+          },
+        });
+      } catch (spawnErr) {
+        lastServerError = spawnErr;
+        return callback(spawnErr);
+      }
     } else {
-      serverProcess = spawn('npx', ['tsx', 'server.ts'], {
-        cwd: projectRoot,
-        shell: true,
-        stdio: 'inherit',
-        env: {
-          ...process.env,
-          AEGIS_DATA_DIR: DATA_DIR,
-          PORT: SERVER_PORT.toString(),
-          NODE_OPTIONS: '--max-old-space-size=128',
-        },
+      try {
+        serverProcess = spawn('npx', ['tsx', 'server.ts'], {
+          cwd: realCwd,
+          shell: true,
+          windowsHide: true,
+          stdio: 'inherit',
+          env: {
+            ...process.env,
+            AEGIS_DATA_DIR: DATA_DIR,
+            PORT: SERVER_PORT.toString(),
+            NODE_OPTIONS: '--max-old-space-size=128',
+          },
+        });
+      } catch (spawnErr) {
+        lastServerError = spawnErr;
+        return callback(spawnErr);
+      }
+    }
+
+    if (serverProcess) {
+      serverProcess.on('error', (spawnErr) => {
+        console.error('Backend spawn error:', spawnErr.message);
+        lastServerError = spawnErr;
+      });
+      serverProcess.on('exit', (code) => {
+        if (!app.isQuitting && code && code !== 0 && !lastServerError) {
+          lastServerError = new Error(`Security engine exited with code ${code}. Check ${logPath}`);
+        }
       });
     }
 
@@ -243,7 +335,8 @@ function createWindow() {
     e.preventDefault();
   });
 
-  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
+    if (validatedURL && validatedURL.startsWith('data:')) return;
     console.log(`Page failed to load: ${errorDescription} (${errorCode}). Retrying...`);
     setTimeout(() => {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -252,7 +345,8 @@ function createWindow() {
     }, 1000);
   });
 
-  mainWindow.loadURL(`http://127.0.0.1:${SERVER_PORT}`);
+  // Render immediate dark splash while backend engine warms up (never a frozen blank screen)
+  mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(getBootSplashHtml('Starting offline defense shields and memory guard...'))}`);
 
   mainWindow.once('ready-to-show', () => {
     if (!isStartupHidden) {
@@ -543,9 +637,17 @@ app.whenReady().then(() => {
   // 2. Synchronize clean Windows Startup registration
   syncCleanWindowsStartup();
 
-  // 3. Start backend server and create window
-  startBackendServer(() => {
-    createWindow();
+  // 3. Create window immediately (if not silent boot) and start backend server in parallel
+  createWindow();
+
+  startBackendServer((err) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (err) {
+      mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(getBootSplashHtml(`Failed to start defense engine: ${err.message}`, true))}`);
+      if (!mainWindow.isVisible()) mainWindow.show();
+      return;
+    }
+    mainWindow.loadURL(`http://127.0.0.1:${SERVER_PORT}`);
   });
 
   app.on('activate', () => {

@@ -1832,7 +1832,9 @@ if (process.env.NODE_ENV !== 'production' && !process.env.ELECTRON_RUN_AS_NODE) 
       path.resolve(__dirname, '..', 'dist'),
       path.resolve(process.cwd(), 'dist'),
       path.resolve(process.cwd(), 'resources', 'app', 'dist'),
+      path.resolve(process.cwd(), 'resources', 'app.asar.unpacked', 'dist'),
       path.resolve(__dirname, '..', 'resources', 'app', 'dist'),
+      path.resolve(__dirname, '..', 'resources', 'app.asar.unpacked', 'dist'),
     ];
     for (const cand of candidates) {
       if (fs.existsSync(cand) && fs.existsSync(path.join(cand, 'index.html'))) {
@@ -1855,7 +1857,7 @@ if (process.env.NODE_ENV !== 'production' && !process.env.ELECTRON_RUN_AS_NODE) 
   });
 }
 
-app.listen(port, '127.0.0.1', () => {
+const mainHttpServer = app.listen(port, '127.0.0.1', () => {
   console.log(`AegisShield Antivirus server running strictly on loopback http://127.0.0.1:${port}`);
   try {
     startAutonomousBackgroundRamGuard();
@@ -1880,6 +1882,10 @@ app.listen(port, '127.0.0.1', () => {
       }
     })
     .catch(() => {});
+});
+
+mainHttpServer.on('error', (err: any) => {
+  console.error(`[AegisShield] Loopback server failed on port ${port}:`, err?.message || err);
 });
 
 // Start AegisShield Interstitial Warning Page server on port 80 (Standard Windows HTTP DNS redirect)

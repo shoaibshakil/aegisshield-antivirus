@@ -1,7 +1,7 @@
 {
   "name": "aegisshield-antivirus",
   "private": true,
-  "version": "2.6.0-beta.1",
+  "version": "2.6.0-beta.2",
   "description": "AegisShield Antivirus Windows Edition (Beta) — Hybrid Offline PE/Heuristic/AI Defense Suite",
   "main": "electron/main.cjs",
   "type": "module",
@@ -22,6 +22,8 @@
   "build": {
     "appId": "com.aegisshield.antivirus",
     "productName": "AegisShield Antivirus",
+    "asar": false,
+    "compression": "normal",
     "directories": {
       "output": "release"
     },
