@@ -1,4 +1,4 @@
-# AegisShield Antivirus — Windows Edition (`v2.6.0-beta.2` Beta)
+# AegisShield Antivirus — Windows Edition (`v2.6.0-beta.3` Beta)
 
 > **⚠️ BETA SOFTWARE — STILL IN ACTIVE TESTING**
 > AegisShield is currently in **public Beta**. Core offline PE/heuristic inspection, real-time file/USB shields, and Defender coexistence are functional and tested, while hardware edge cases and Windows configurations continue to be refined. Always keep backups of critical work before testing quarantine/remediation actions, and report false positives via [GitHub Issues](.github/ISSUE_TEMPLATE/bug_report.md).
@@ -87,7 +87,7 @@ npm run lint
 # Build standalone portable folder (release/AegisShield-Win64/AegisShield.exe)
 npm run build:exe
 
-# Build Smart Windows Setup Installer Wizard (release/AegisShield-Setup-2.6.0-beta.2.exe)
+# Build Smart Windows Setup Installer Wizard (release/AegisShield-Setup-2.6.0-beta.3.exe)
 npm run build:installer
 ```
 

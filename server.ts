@@ -1886,6 +1886,7 @@ const mainHttpServer = app.listen(port, '127.0.0.1', () => {
 
 mainHttpServer.on('error', (err: any) => {
   console.error(`[AegisShield] Loopback server failed on port ${port}:`, err?.message || err);
+  process.exit(1);
 });
 
 // Start AegisShield Interstitial Warning Page server on port 80 (Standard Windows HTTP DNS redirect)

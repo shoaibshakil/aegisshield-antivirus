@@ -106,7 +106,7 @@ let mainWindow = null;
 let tray = null;
 let serverProcess = null;
 let lastServerError = null;
-const SERVER_PORT = 3000;
+let activeServerPort = 3000;
 
 function resolveUnpackedPath(targetPath) {
   if (targetPath && targetPath.includes(`app.asar${path.sep}`)) {
@@ -150,14 +150,40 @@ function probeServerOnce(port, callback) {
     let body = '';
     res.on('data', (chunk) => { body += chunk; });
     res.on('end', () => {
-      callback(res.statusCode === 200 && (body.includes('offline') || body.includes('hasKey') || body.includes('status')));
+      if (res.statusCode !== 200) return callback(false);
+      try {
+        const data = JSON.parse(body);
+        const valid =
+          typeof data?.engineVersion === 'string' ||
+          typeof data?.online === 'boolean' ||
+          typeof data?.autoKillSupported === 'boolean';
+        callback(valid);
+      } catch {
+        callback(false);
+      }
     });
   });
-  req.setTimeout(600, () => {
+  req.setTimeout(800, () => {
     req.destroy();
     callback(false);
   });
   req.on('error', () => callback(false));
+}
+
+function findAvailablePort(startPort, callback) {
+  const net = require('net');
+  const tryPort = (candidate) => {
+    if (candidate > startPort + 20) {
+      return callback(startPort);
+    }
+    const tester = net.createServer();
+    tester.once('error', () => tryPort(candidate + 1));
+    tester.once('listening', () => {
+      tester.close(() => callback(candidate));
+    });
+    tester.listen(candidate, '127.0.0.1');
+  };
+  tryPort(startPort);
 }
 
 function checkServerReady(port, callback, attempts = 0) {
@@ -179,78 +205,84 @@ function checkServerReady(port, callback, attempts = 0) {
 
 function startBackendServer(callback) {
   lastServerError = null;
-  // Fast 1-shot check: only skip spawning if an AegisShield server is already alive
-  probeServerOnce(SERVER_PORT, (alreadyRunning) => {
+  probeServerOnce(activeServerPort, (alreadyRunning) => {
     if (alreadyRunning) {
       console.log('Backend server is already running.');
       return callback(null);
     }
 
-    lastServerError = null;
-    console.log('Spawning AegisShield native backend server...');
-    const projectRoot = path.join(__dirname, '..');
-    const bundlePath = resolveUnpackedPath(path.join(__dirname, 'server-bundle.mjs'));
-    // Always use a real directory on disk for child_process cwd (never an .asar file path)
-    const realCwd = app.isPackaged ? path.dirname(process.execPath) : projectRoot;
-    const logPath = path.join(DATA_DIR, 'backend.log');
+    findAvailablePort(3000, (chosenPort) => {
+      activeServerPort = chosenPort;
+      lastServerError = null;
+      console.log(`Spawning AegisShield native backend server on port ${activeServerPort}...`);
+      const projectRoot = path.join(__dirname, '..');
+      const bundlePath = resolveUnpackedPath(path.join(__dirname, 'server-bundle.mjs'));
+      // Always use a real directory on disk for child_process cwd (never an .asar file path)
+      const realCwd = app.isPackaged ? path.dirname(process.execPath) : projectRoot;
+      const logPath = path.join(DATA_DIR, 'backend.log');
 
-    if (fs.existsSync(bundlePath)) {
-      let logFd = 'ignore';
-      try {
-        logFd = fs.openSync(logPath, 'w');
-      } catch {}
+      if (fs.existsSync(bundlePath)) {
+        let logFd = 'ignore';
+        try {
+          logFd = fs.openSync(logPath, 'w');
+        } catch {}
 
-      try {
-        serverProcess = spawn(process.execPath, [bundlePath], {
-          cwd: realCwd,
-          windowsHide: true,
-          stdio: ['ignore', logFd, logFd],
-          env: {
-            ...process.env,
-            AEGIS_DATA_DIR: DATA_DIR,
-            ELECTRON_RUN_AS_NODE: '1',
-            PORT: SERVER_PORT.toString(),
-            NODE_ENV: 'production',
-            NODE_OPTIONS: '--max-old-space-size=128',
-          },
-        });
-      } catch (spawnErr) {
-        lastServerError = spawnErr;
-        return callback(spawnErr);
-      }
-    } else {
-      try {
-        serverProcess = spawn('npx', ['tsx', 'server.ts'], {
-          cwd: realCwd,
-          shell: true,
-          windowsHide: true,
-          stdio: 'inherit',
-          env: {
-            ...process.env,
-            AEGIS_DATA_DIR: DATA_DIR,
-            PORT: SERVER_PORT.toString(),
-            NODE_OPTIONS: '--max-old-space-size=128',
-          },
-        });
-      } catch (spawnErr) {
-        lastServerError = spawnErr;
-        return callback(spawnErr);
-      }
-    }
-
-    if (serverProcess) {
-      serverProcess.on('error', (spawnErr) => {
-        console.error('Backend spawn error:', spawnErr.message);
-        lastServerError = spawnErr;
-      });
-      serverProcess.on('exit', (code) => {
-        if (!app.isQuitting && code && code !== 0 && !lastServerError) {
-          lastServerError = new Error(`Security engine exited with code ${code}. Check ${logPath}`);
+        try {
+          serverProcess = spawn(process.execPath, [bundlePath], {
+            cwd: realCwd,
+            windowsHide: true,
+            stdio: ['ignore', logFd, logFd],
+            env: {
+              ...process.env,
+              AEGIS_DATA_DIR: DATA_DIR,
+              ELECTRON_RUN_AS_NODE: '1',
+              PORT: activeServerPort.toString(),
+              NODE_ENV: 'production',
+              NODE_OPTIONS: '--max-old-space-size=128',
+            },
+          });
+        } catch (spawnErr) {
+          lastServerError = spawnErr;
+          return callback(spawnErr);
+        } finally {
+          if (typeof logFd === 'number') {
+            try { fs.closeSync(logFd); } catch {}
+          }
         }
-      });
-    }
+      } else {
+        try {
+          serverProcess = spawn('npx', ['tsx', 'server.ts'], {
+            cwd: realCwd,
+            shell: true,
+            windowsHide: true,
+            stdio: 'inherit',
+            env: {
+              ...process.env,
+              AEGIS_DATA_DIR: DATA_DIR,
+              PORT: activeServerPort.toString(),
+              NODE_OPTIONS: '--max-old-space-size=128',
+            },
+          });
+        } catch (spawnErr) {
+          lastServerError = spawnErr;
+          return callback(spawnErr);
+        }
+      }
 
-    checkServerReady(SERVER_PORT, callback);
+      if (serverProcess) {
+        serverProcess.on('error', (spawnErr) => {
+          console.error('Backend spawn error:', spawnErr.message);
+          lastServerError = spawnErr;
+        });
+        serverProcess.on('exit', (code) => {
+          if (!app.isQuitting && code && code !== 0 && !lastServerError) {
+            lastServerError = new Error(`Security engine exited with code ${code}. Check ${logPath}`);
+          }
+        });
+      }
+
+      checkServerReady(activeServerPort, callback);
+    });
   });
 }
 
@@ -265,7 +297,7 @@ function trimWorkingSet() {
     const req = http.request(
       {
         hostname: '127.0.0.1',
-        port: SERVER_PORT,
+        port: activeServerPort,
         path: '/api/windows/trim-memory',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -322,7 +354,7 @@ function createWindow() {
       const isAppOrigin =
         parsed.protocol === 'http:' &&
         (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
-        Number(parsed.port || SERVER_PORT) === SERVER_PORT;
+        Number(parsed.port || activeServerPort) === activeServerPort;
       if (!isAppOrigin) {
         event.preventDefault();
       }
@@ -340,7 +372,7 @@ function createWindow() {
     console.log(`Page failed to load: ${errorDescription} (${errorCode}). Retrying...`);
     setTimeout(() => {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.loadURL(`http://127.0.0.1:${SERVER_PORT}`);
+        mainWindow.loadURL(`http://127.0.0.1:${activeServerPort}`);
       }
     }, 1000);
   });
@@ -367,7 +399,7 @@ function createWindow() {
 
     if (isStartupHidden) {
       setTimeout(() => {
-        http.get(`http://127.0.0.1:${SERVER_PORT}/api/windows/boot-scan`, (res) => {
+        http.get(`http://127.0.0.1:${activeServerPort}/api/windows/boot-scan`, (res) => {
           let data = '';
           res.on('data', (c) => (data += c));
           res.on('end', () => {
@@ -497,7 +529,7 @@ function createTray() {
             const req = http.request(
               {
                 hostname: '127.0.0.1',
-                port: SERVER_PORT,
+                port: activeServerPort,
                 path: '/api/windows/startup-settings',
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -647,7 +679,7 @@ app.whenReady().then(() => {
       if (!mainWindow.isVisible()) mainWindow.show();
       return;
     }
-    mainWindow.loadURL(`http://127.0.0.1:${SERVER_PORT}`);
+    mainWindow.loadURL(`http://127.0.0.1:${activeServerPort}`);
   });
 
   app.on('activate', () => {
