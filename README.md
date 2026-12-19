@@ -7,13 +7,17 @@
 
 ## Visual Preview (Obsidian 3D Spatial Command UI)
 
-| Command Scanner & Health Posture | Core Shields & Microsoft Defender Dual-Guard |
+| Command Scanner & Health Posture | Core Shields, ClickFix & Defender Dual-Guard |
 |---|---|
 | ![AegisShield Command Scanner](docs/screenshots/scanner-dashboard.png) | ![AegisShield Core Shields](docs/screenshots/core-shields.png) |
 
 | Network Guard & Bandwidth Hog Inspector | System Policy & Hardening Advisor |
 |---|---|
 | ![AegisShield Network Guard](docs/screenshots/network-guard.png) | ![AegisShield System Advisor](docs/screenshots/system-advisor.png) |
+
+| Win Persistence One-Click Cleaner | In-App Smart Updater & Engine Settings |
+|---|---|
+| ![AegisShield Win Persistence Cleaner](docs/screenshots/win-persistence.png) | ![AegisShield Smart Updater Settings](docs/screenshots/smart-updater-settings.png) |
 
 Showcase Web Page (for GitHub Pages): open [`docs/index.html`](docs/index.html) or enable **GitHub Pages → Source: `main` / `/docs`** in your repository Settings.
 
@@ -90,7 +94,7 @@ npm run lint
 # Build standalone portable folder (release/AegisShield-Win64/AegisShield.exe)
 npm run build:exe
 
-# Build Smart Windows Setup Installer Wizard (release/AegisShield-Setup-2.6.0-beta.3.exe)
+# Build Smart Windows Setup Installer Wizard (release/AegisShield-Setup-2.7.0-beta.1.exe)
 npm run build:installer
 ```
 
