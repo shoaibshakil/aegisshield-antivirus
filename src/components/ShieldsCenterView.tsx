@@ -20,6 +20,7 @@ import {
   Layers,
   Layers2,
   Smartphone,
+  ClipboardCheck,
 } from 'lucide-react';
 import type { ShieldStatus } from '../engine/types.ts';
 import {
@@ -452,7 +453,40 @@ export const ShieldsCenterView: React.FC<ShieldsCenterViewProps> = ({
           </div>
         </div>
 
-        {/* 6. Eco-Throttle Mode */}
+        {/* 6. ClickFix & Clipboard Hijack Shield */}
+        <div className="p-5 bg-slate-950/70 border border-slate-800 rounded-xl space-y-3 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between">
+              <div className="w-9 h-9 rounded-lg bg-indigo-600/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
+                <ClipboardCheck className="w-4 h-4" />
+              </div>
+              <button
+                onClick={() => onToggleShield('clipboardShield')}
+                className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${
+                  shields.clipboardShield !== false ? 'bg-indigo-600' : 'bg-slate-700'
+                }`}
+              >
+                <div
+                  className={`w-3.5 h-3.5 bg-white rounded-full transition-transform absolute top-0.5 ${
+                    shields.clipboardShield !== false ? 'left-5' : 'left-1'
+                  }`}
+                />
+              </button>
+            </div>
+            <h3 className="text-sm font-bold text-slate-100 mt-3">ClickFix &amp; Clipboard Hijack Shield</h3>
+            <p className="text-xs text-slate-400 mt-1">
+              Stops hidden Win+R PowerShell/MSHTA lures and silent crypto address swap malware directly on the Windows clipboard offline.
+            </p>
+          </div>
+          <div className="pt-2 border-t border-slate-800/60 text-[11px] font-mono text-slate-400 flex items-center justify-between">
+            <span>Status:</span>
+            <span className={shields.clipboardShield !== false ? 'text-indigo-400 font-bold' : 'text-slate-500'}>
+              {shields.clipboardShield !== false ? 'Clipboard Guarded' : 'Disabled'}
+            </span>
+          </div>
+        </div>
+
+        {/* 7. Eco-Throttle Mode */}
         <div className="p-5 bg-slate-950/70 border border-slate-800 rounded-xl space-y-3 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between">
@@ -601,9 +635,9 @@ export const ShieldsCenterView: React.FC<ShieldsCenterViewProps> = ({
               </span>
             </div>
             <div className="bg-slate-900/70 p-2 rounded-lg border border-slate-800/60 col-span-2 sm:col-span-1">
-              <span className="text-[10px] text-slate-400 block">Web &amp; Drive Guard</span>
+              <span className="text-[10px] text-slate-400 block">Web, Clip &amp; Ransom Kill</span>
               <span className="text-cyan-300 font-bold">
-                {realTimeGuard.webUrlsVerifiedCount || 0} Web · {realTimeGuard.storageMediaType || 'SSD'} Safe
+                {realTimeGuard.webUrlsVerifiedCount || 0} Web · {realTimeGuard.clipboardThreatsBlockedCount || 0} Clip · {realTimeGuard.ransomwareKillsCount || 0} Kills · {realTimeGuard.storageMediaType || 'SSD'}
               </span>
             </div>
           </div>

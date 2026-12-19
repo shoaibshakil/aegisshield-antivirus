@@ -1,4 +1,4 @@
-# AegisShield Antivirus — Windows Edition (`v2.6.0-beta.3` Beta)
+# AegisShield Antivirus — Windows Edition (`v2.7.0-beta.1` Beta)
 
 > **⚠️ BETA SOFTWARE — STILL IN ACTIVE TESTING**
 > AegisShield is currently in **public Beta**. Core offline PE/heuristic inspection, real-time file/USB shields, and Defender coexistence are functional and tested, while hardware edge cases and Windows configurations continue to be refined. Always keep backups of critical work before testing quarantine/remediation actions, and report false positives via [GitHub Issues](.github/ISSUE_TEMPLATE/bug_report.md).
@@ -40,6 +40,9 @@ AegisShield includes a smart Windows NSIS Setup Installer built with `npm run bu
 - **Auto-Scan**: Configure daily/weekly/custom interval sweeps and folder exclusions (`ScanDashboard → Auto-Scan`). Active schedules display directly on the main dashboard card.
 
 ### 2. Core Shields, Process Watchdog & Bidirectional USB/Phone Shield (100% Offline)
+- **Active Ransomware Process Killer & ClickFix Clipboard Shield**: Automatically terminates untrusted Temp/Downloads/AppData writers when ransomware canaries or encryption bursts fire, and neutralizes `Win+R` PowerShell/MSHTA ClickFix lures or rapid crypto address swap clippers directly on the Windows clipboard offline.
+- **Win Persistence One-Click Cleaner**: Inspects Registry Run/RunOnce keys, active non-Microsoft Scheduled Tasks, and WMI `CommandLineEventConsumer` backdoors with one-click Disable/Remove remediation.
+- **In-App Smart Updater**: Checks official GitHub Releases in **Settings**, verifies installer SHA-256 checksums, and upgrades straight into your remembered custom install directory.
 - **Real-Time File & Ransomware Shield**: Recursively monitors `Downloads`, `Desktop`, `Documents`, and `%TEMP%` with `mtime+size` caching for low SSD/NVMe wear and `0%` spam. Automatically ignores verified IDE/updater binaries (like `Antigravity` and VS Code) via canonical path checks while blocking spoofed filenames.
 - **Bidirectional USB & Mobile Phone Shield**:
   - **Phone / USB → PC**: Auto-scans newly plugged USB storage drives for `autorun.inf` worms, `.lnk` droppers, and malicious scripts completely offline, and warns on composite Keyboard+Storage **BadUSB** hardware spoofing.

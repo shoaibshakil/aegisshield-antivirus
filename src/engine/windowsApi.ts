@@ -46,6 +46,8 @@ export interface WindowsAuditReport {
   HostName?: string;
   OSVersion?: string;
   RegistryPersistence?: { Key: string; Name: string; Command: string; IsSuspicious: boolean }[];
+  ScheduledTasks?: { TaskName: string; TaskPath: string; Command: string; State: string; IsSuspicious: boolean }[];
+  WmiPersistence?: { Name: string; Command: string; IsSuspicious: boolean }[];
   DefenderStatus?: {
     AntivirusEnabled?: boolean;
     RealTimeProtectionEnabled?: boolean;
@@ -54,6 +56,21 @@ export interface WindowsAuditReport {
     Note?: string;
   };
   FirewallStatus?: Record<string, boolean>;
+}
+
+export async function remediateWindowsPersistence(params: {
+  type: 'registry' | 'task' | 'wmi';
+  keyPath?: string;
+  name: string;
+  taskPath?: string;
+  action?: 'disable' | 'remove';
+}): Promise<{ success: boolean; message: string }> {
+  const res = await fetch('/api/windows/audit/remediate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return res.json();
 }
 
 export interface WindowsJunkGroup {
@@ -701,6 +718,7 @@ export interface RealTimeGuardStatus {
   ransomwareShieldEnabled: boolean;
   usbShieldEnabled: boolean;
   webShieldEnabled?: boolean;
+  clipboardShieldEnabled?: boolean;
   autoRunDisabled?: boolean;
   usbOutboundGuardCount?: number;
   phonesProtectedCount?: number;
@@ -712,9 +730,41 @@ export interface RealTimeGuardStatus {
   usbDrivesScannedCount: number;
   webUrlsVerifiedCount?: number;
   webThreatsBlockedCount?: number;
+  clipboardThreatsBlockedCount?: number;
+  ransomwareKillsCount?: number;
   recentWebVerifications?: BackgroundWebVerificationEntry[];
   storageMediaType?: 'HDD' | 'SSD' | 'NVMe' | 'Unknown';
   recentDetections: RealTimeDetectionEvent[];
+}
+
+export interface AppUpdateCheckResult {
+  success: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseTitle?: string;
+  releaseNotes?: string;
+  releaseUrl?: string;
+  installerName?: string;
+  installerSizeMb?: number;
+  expectedSha256?: string;
+  publishedAt?: string;
+  error?: string;
+}
+
+export async function checkForAppUpdate(): Promise<AppUpdateCheckResult> {
+  const res = await fetch('/api/app/update/check');
+  return res.json();
+}
+
+export async function installVerifiedAppUpdate(): Promise<{
+  success: boolean;
+  message: string;
+  filePath?: string;
+  sha256?: string;
+}> {
+  const res = await fetch('/api/app/update/install', { method: 'POST' });
+  return res.json();
 }
 
 export async function scanConnectedUsbAndPhones(): Promise<{
@@ -754,6 +804,7 @@ export async function syncRealTimeGuardConfig(config: {
   behaviorShield?: boolean;
   ransomwareShield?: boolean;
   usbShield?: boolean;
+  clipboardShield?: boolean;
 }): Promise<RealTimeGuardStatus | null> {
   try {
     const res = await fetch('/api/windows/realtime-guard/config', {

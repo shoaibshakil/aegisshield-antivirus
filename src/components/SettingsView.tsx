@@ -36,7 +36,10 @@ import {
   saveAutoScanConfig,
   getExcludedFolders,
   removeExcludedFolder,
+  checkForAppUpdate,
+  installVerifiedAppUpdate,
   type AutoScanConfigData,
+  type AppUpdateCheckResult,
 } from '../engine/windowsApi.ts';
 
 interface SettingsViewProps {
@@ -81,6 +84,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [trimmingMemory, setTrimmingMemory] = useState(false);
   const [autoScanConfig, setAutoScanConfig] = useState<AutoScanConfigData | null>(null);
   const [exclusions, setExclusions] = useState<string[]>([]);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateMessage, setUpdateMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+  const handleCheckForUpdates = async () => {
+    setCheckingUpdate(true);
+    setUpdateMessage(null);
+    try {
+      const info = await checkForAppUpdate();
+      setUpdateInfo(info);
+      if (!info.success) {
+        setUpdateMessage({ type: 'error', text: info.error || 'Could not reach GitHub Releases.' });
+      } else if (info.updateAvailable) {
+        setUpdateMessage({
+          type: 'info',
+          text: `New beta build v${info.latestVersion} is ready (${info.installerSizeMb || 133} MB). Click Download & Upgrade to install into your existing folder.`,
+        });
+      } else {
+        setUpdateMessage({ type: 'success', text: `You are running the latest version (v${info.currentVersion}).` });
+      }
+    } catch (err: any) {
+      setUpdateMessage({ type: 'error', text: err?.message || 'Update check failed.' });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadAndInstallUpdate = async () => {
+    setInstallingUpdate(true);
+    setUpdateMessage({ type: 'info', text: 'Downloading & verifying SHA-256 checksum from GitHub Releases...' });
+    try {
+      const res = await installVerifiedAppUpdate();
+      setUpdateMessage({
+        type: res.success ? 'success' : 'error',
+        text: res.message,
+      });
+    } catch (err: any) {
+      setUpdateMessage({ type: 'error', text: err?.message || 'Update download failed.' });
+    } finally {
+      setInstallingUpdate(false);
+    }
+  };
 
   const fetchMetrics = async () => {
     try {
@@ -382,6 +428,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <span>{keyFeedback.message}</span>
         </div>
       )}
+
+      {/* In-App Smart Updater (GitHub Releases + SHA-256 Verified In-Place Upgrade) */}
+      <div className="p-4 bg-slate-950/80 border border-cyan-500/25 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Sparkles className="w-4 h-4 text-cyan-400" />
+            <h3 className="text-xs font-bold text-slate-100">In-App Smart Updater &amp; SHA-256 Verifier</h3>
+            <span className="px-2 py-0.5 text-[10px] font-mono rounded bg-cyan-950/70 border border-cyan-800/60 text-cyan-300 font-semibold">
+              Current: v{updateInfo?.currentVersion || '2.7.0-beta.1'}
+            </span>
+            {updateInfo?.expectedSha256 && (
+              <span className="px-2 py-0.5 text-[10px] font-mono rounded bg-emerald-950/60 border border-emerald-800/50 text-emerald-300">
+                SHA-256 Armed
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-400">
+            Checks official GitHub Releases, validates SHA-256 checksums, and upgrades directly into your remembered custom folder without resetting Quarantine or Configs.
+          </p>
+          {updateMessage && (
+            <p
+              className={`text-[11px] font-mono mt-1 ${
+                updateMessage.type === 'success'
+                  ? 'text-emerald-400'
+                  : updateMessage.type === 'error'
+                  ? 'text-red-400'
+                  : 'text-cyan-300'
+              }`}
+            >
+              {updateMessage.text}
+            </p>
+          )}
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={handleCheckForUpdates}
+            disabled={checkingUpdate || installingUpdate}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-200 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+            <span>{checkingUpdate ? 'Checking...' : 'Check for Updates'}</span>
+          </button>
+          {updateInfo?.updateAvailable && (
+            <button
+              onClick={handleDownloadAndInstallUpdate}
+              disabled={installingUpdate}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-cyan-600 hover:bg-cyan-500 rounded-lg transition-colors disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{installingUpdate ? 'Verifying...' : `Install v${updateInfo.latestVersion}`}</span>
+            </button>
+          )}
+        </div>
+      </div>
 
       {/* Hero Section: Google Gemini AI Threat Hunter & Cloud Key */}
       <div className="p-5 bg-gradient-to-r from-blue-950/40 via-slate-900 to-indigo-950/40 border border-blue-900/40 rounded-xl space-y-4 shadow-lg">

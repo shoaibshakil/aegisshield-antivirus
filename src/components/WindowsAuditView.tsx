@@ -12,15 +12,43 @@ import {
   RefreshCw,
   Lock,
   Flame,
+  Trash2,
+  Ban,
 } from 'lucide-react';
 import { POWERSHELL_AUDIT_SCRIPT, downloadPowerShellScript } from '../engine/powershellAudit.ts';
-import { runLiveWindowsAudit, type WindowsAuditReport } from '../engine/windowsApi.ts';
+import {
+  runLiveWindowsAudit,
+  remediateWindowsPersistence,
+  type WindowsAuditReport,
+} from '../engine/windowsApi.ts';
 
 export const WindowsAuditView: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [report, setReport] = useState<WindowsAuditReport | null>(null);
   const [runningLive, setRunningLive] = useState(false);
   const [liveSuccess, setLiveSuccess] = useState(false);
+  const [remediatingId, setRemediatingId] = useState<string | null>(null);
+  const [remediateMsg, setRemediateMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleRemediate = async (
+    id: string,
+    params: { type: 'registry' | 'task' | 'wmi'; keyPath?: string; name: string; taskPath?: string; action?: 'disable' | 'remove' }
+  ) => {
+    setRemediatingId(id);
+    setRemediateMsg(null);
+    try {
+      const res = await remediateWindowsPersistence(params);
+      setRemediateMsg({ ok: res.success, text: res.message });
+      if (res.success) {
+        const refreshed = await runLiveWindowsAudit();
+        setReport(refreshed);
+      }
+    } catch (err: any) {
+      setRemediateMsg({ ok: false, text: err?.message || 'Remediation failed.' });
+    } finally {
+      setRemediatingId(null);
+    }
+  };
 
   const handleCopy = () => {
     navigator.clipboard.writeText(POWERSHELL_AUDIT_SCRIPT);
@@ -97,7 +125,20 @@ export const WindowsAuditView: React.FC = () => {
       {liveSuccess && (
         <div className="p-3 bg-emerald-950/40 border border-emerald-800/50 rounded-lg text-emerald-300 text-xs flex items-center gap-2 animate-in fade-in">
           <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>Live Windows Audit completed successfully! Registry keys, Defender status, and firewall policies captured.</span>
+          <span>Live Windows Audit completed successfully! Registry Run keys, Scheduled Tasks, WMI consumers, Defender &amp; firewall captured.</span>
+        </div>
+      )}
+
+      {remediateMsg && (
+        <div
+          className={`p-3 rounded-lg border text-xs flex items-center gap-2 ${
+            remediateMsg.ok
+              ? 'bg-emerald-950/40 border-emerald-800/50 text-emerald-300'
+              : 'bg-amber-950/40 border-amber-800/50 text-amber-300'
+          }`}
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{remediateMsg.text}</span>
         </div>
       )}
 
@@ -159,32 +200,56 @@ export const WindowsAuditView: React.FC = () => {
                 </h4>
 
                 {report.RegistryPersistence && report.RegistryPersistence.length > 0 ? (
-                  <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
-                    {report.RegistryPersistence.map((entry, idx) => (
-                      <div
-                        key={idx}
-                        className={`p-3 rounded-lg font-mono text-xs border ${
-                          entry.IsSuspicious
-                            ? 'bg-red-950/30 border-red-800/60 text-red-200'
-                            : 'bg-slate-900/70 border-slate-800 text-slate-300'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between font-bold">
-                          <span>{entry.Name}</span>
-                          {entry.IsSuspicious && (
-                            <span className="text-[10px] px-2 py-0.5 rounded bg-red-900/50 text-red-300 border border-red-700/50">
-                              Suspicious Directory Execution
-                            </span>
-                          )}
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                    {report.RegistryPersistence.map((entry, idx) => {
+                      const rowId = `reg-${idx}-${entry.Name}`;
+                      const isProtected = /aegisshield|securityhealth|windowsdefender/i.test(entry.Name);
+                      return (
+                        <div
+                          key={idx}
+                          className={`p-3 rounded-lg font-mono text-xs border ${
+                            entry.IsSuspicious
+                              ? 'bg-red-950/30 border-red-800/60 text-red-200'
+                              : 'bg-slate-900/70 border-slate-800 text-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 font-bold">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="truncate">{entry.Name}</span>
+                              {entry.IsSuspicious && (
+                                <span className="text-[10px] px-2 py-0.5 rounded bg-red-900/50 text-red-300 border border-red-700/50 shrink-0">
+                                  Suspicious Execution
+                                </span>
+                              )}
+                            </div>
+                            {!isProtected && (
+                              <button
+                                onClick={() =>
+                                  handleRemediate(rowId, {
+                                    type: 'registry',
+                                    keyPath: entry.Key,
+                                    name: entry.Name,
+                                    action: 'remove',
+                                  })
+                                }
+                                disabled={remediatingId === rowId}
+                                className="flex items-center gap-1 px-2 py-1 text-[10px] bg-red-950/60 hover:bg-red-900/70 border border-red-800/60 text-red-200 rounded transition-colors disabled:opacity-50 shrink-0"
+                                title="Delete this startup registry entry"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>{remediatingId === rowId ? 'Removing...' : 'Remove'}</span>
+                              </button>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400 break-all mt-1 font-mono">
+                            {entry.Command}
+                          </div>
+                          <div className="text-[10px] text-slate-500 mt-1 truncate">
+                            Key: {entry.Key}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-400 break-all mt-1 font-mono">
-                          {entry.Command}
-                        </div>
-                        <div className="text-[10px] text-slate-500 mt-1 truncate">
-                          Key: {entry.Key}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <p className="text-xs text-slate-400 font-mono p-3 bg-slate-900/40 rounded-lg">
@@ -192,6 +257,114 @@ export const WindowsAuditView: React.FC = () => {
                   </p>
                 )}
               </div>
+
+              {/* Non-Microsoft Scheduled Tasks */}
+              <div className="space-y-2 pt-3 border-t border-slate-800">
+                <h4 className="text-xs font-bold font-mono text-slate-300 uppercase tracking-wider flex items-center justify-between">
+                  <span>Active Scheduled Tasks ({report.ScheduledTasks?.length || 0})</span>
+                  <span className="text-[10px] text-slate-500">Third-Party &amp; Non-Microsoft Tasks</span>
+                </h4>
+                {report.ScheduledTasks && report.ScheduledTasks.length > 0 ? (
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                    {report.ScheduledTasks.map((task, idx) => {
+                      const rowId = `task-${idx}-${task.TaskName}`;
+                      const isProtected = /aegisshield/i.test(task.TaskName);
+                      return (
+                        <div
+                          key={idx}
+                          className={`p-3 rounded-lg font-mono text-xs border ${
+                            task.IsSuspicious
+                              ? 'bg-red-950/30 border-red-800/60 text-red-200'
+                              : 'bg-slate-900/70 border-slate-800 text-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 font-bold">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="truncate">{task.TaskName}</span>
+                              {task.IsSuspicious && (
+                                <span className="text-[10px] px-2 py-0.5 rounded bg-red-900/50 text-red-300 border border-red-700/50 shrink-0">
+                                  High-Risk Action
+                                </span>
+                              )}
+                            </div>
+                            {!isProtected && (
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  onClick={() =>
+                                    handleRemediate(rowId, {
+                                      type: 'task',
+                                      taskPath: task.TaskPath,
+                                      name: task.TaskName,
+                                      action: 'disable',
+                                    })
+                                  }
+                                  disabled={remediatingId === rowId}
+                                  className="flex items-center gap-1 px-2 py-1 text-[10px] bg-amber-950/60 hover:bg-amber-900/70 border border-amber-800/60 text-amber-200 rounded transition-colors disabled:opacity-50"
+                                >
+                                  <Ban className="w-3 h-3" />
+                                  <span>Disable</span>
+                                </button>
+                                <button
+                                  onClick={() =>
+                                    handleRemediate(rowId, {
+                                      type: 'task',
+                                      taskPath: task.TaskPath,
+                                      name: task.TaskName,
+                                      action: 'remove',
+                                    })
+                                  }
+                                  disabled={remediatingId === rowId}
+                                  className="flex items-center gap-1 px-2 py-1 text-[10px] bg-red-950/60 hover:bg-red-900/70 border border-red-800/60 text-red-200 rounded transition-colors disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Remove</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400 break-all mt-1">{task.Command || '[No Action Command]'}</div>
+                          <div className="text-[10px] text-slate-500 mt-1">Path: {task.TaskPath} · State: {task.State}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400 font-mono p-3 bg-slate-900/40 rounded-lg">
+                    No active non-Microsoft scheduled tasks detected.
+                  </p>
+                )}
+              </div>
+
+              {/* WMI CommandLineEventConsumer Persistence */}
+              {report.WmiPersistence && report.WmiPersistence.length > 0 && (
+                <div className="space-y-2 pt-3 border-t border-slate-800">
+                  <h4 className="text-xs font-bold font-mono text-red-300 uppercase tracking-wider flex items-center justify-between">
+                    <span>WMI Fileless Event Subscriptions ({report.WmiPersistence.length})</span>
+                    <span className="text-[10px] text-red-400">root\subscription</span>
+                  </h4>
+                  <div className="space-y-2">
+                    {report.WmiPersistence.map((wmi, idx) => {
+                      const rowId = `wmi-${idx}-${wmi.Name}`;
+                      return (
+                        <div key={idx} className="p-3 rounded-lg font-mono text-xs border bg-red-950/30 border-red-800/60 text-red-200">
+                          <div className="flex items-center justify-between gap-2 font-bold">
+                            <span>{wmi.Name}</span>
+                            <button
+                              onClick={() => handleRemediate(rowId, { type: 'wmi', name: wmi.Name, action: 'remove' })}
+                              disabled={remediatingId === rowId}
+                              className="flex items-center gap-1 px-2 py-1 text-[10px] bg-red-950/80 hover:bg-red-900 border border-red-700 text-red-100 rounded transition-colors"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Remove WMI Consumer</span>
+                            </button>
+                          </div>
+                          <div className="text-[11px] text-red-300/90 break-all mt-1">{wmi.Command}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="p-8 bg-slate-950/60 border border-dashed border-slate-800 rounded-xl text-center space-y-3">

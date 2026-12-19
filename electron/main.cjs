@@ -1,7 +1,8 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, Notification } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, Notification, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 const http = require('http');
 
@@ -107,6 +108,9 @@ let tray = null;
 let serverProcess = null;
 let lastServerError = null;
 let activeServerPort = 3000;
+let clipboardWatchTimer = null;
+let lastClipboardSha256 = '';
+let backendReadyForIpc = false;
 
 function resolveUnpackedPath(targetPath) {
   if (targetPath && targetPath.includes(`app.asar${path.sep}`)) {
@@ -661,6 +665,63 @@ function syncCleanWindowsStartup() {
   }
 }
 
+function startClipboardHijackGuard() {
+  if (clipboardWatchTimer) clearInterval(clipboardWatchTimer);
+  const CLIP_PREFILTER = /(powershell|mshta|certutil|bitsadmin|rundll32|regsvr32|\bcurl\b|\biex\b|frombase64string|\bbc1[a-z0-9]{20,}|^0x[a-f0-9]{40}$|^T[A-Za-z1-9]{33}$|^[13][a-km-zA-HJ-NP-Z1-9]{25,34}$)/i;
+
+  clipboardWatchTimer = setInterval(() => {
+    if (!backendReadyForIpc || app.isQuitting) return;
+    try {
+      const txt = clipboard.readText();
+      if (!txt || txt.length < 16 || txt.length > 16384) return;
+      if (txt.startsWith('[Blocked by AegisShield')) return;
+      const hash = crypto.createHash('sha256').update(txt).digest('hex');
+      if (hash === lastClipboardSha256) return;
+      lastClipboardSha256 = hash;
+
+      if (!CLIP_PREFILTER.test(txt.trim())) return;
+
+      const payload = JSON.stringify({ text: txt });
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: activeServerPort,
+          path: '/api/windows/clipboard/inspect',
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(payload),
+          },
+          timeout: 1500,
+        },
+        (res) => {
+          let body = '';
+          res.on('data', (c) => { body += c; });
+          res.on('end', () => {
+            try {
+              const verdict = JSON.parse(body);
+              if (verdict && verdict.blocked) {
+                const blockedBanner = `[Blocked by AegisShield Clipboard Shield: ${verdict.threatName || 'Malicious Payload'}]`;
+                lastClipboardSha256 = crypto.createHash('sha256').update(blockedBanner).digest('hex');
+                clipboard.writeText(blockedBanner);
+                if (Notification.isSupported()) {
+                  new Notification({
+                    title: 'AegisShield Blocked Clipboard / ClickFix Attack',
+                    body: verdict.reason || `Neutralized ${verdict.threatName} copied to Windows clipboard.`,
+                  }).show();
+                }
+              }
+            } catch {}
+          });
+        }
+      );
+      req.on('error', () => {});
+      req.write(payload);
+      req.end();
+    } catch {}
+  }, 2500);
+}
+
 // App lifecycle
 app.whenReady().then(() => {
   // 1. Immediately create system tray icon so user sees AegisShield running from the first second of boot
@@ -671,6 +732,7 @@ app.whenReady().then(() => {
 
   // 3. Create window immediately (if not silent boot) and start backend server in parallel
   createWindow();
+  startClipboardHijackGuard();
 
   startBackendServer((err) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -679,6 +741,7 @@ app.whenReady().then(() => {
       if (!mainWindow.isVisible()) mainWindow.show();
       return;
     }
+    backendReadyForIpc = true;
     mainWindow.loadURL(`http://127.0.0.1:${activeServerPort}`);
   });
 
@@ -694,6 +757,10 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   app.isQuitting = true;
+  if (clipboardWatchTimer) {
+    clearInterval(clipboardWatchTimer);
+    clipboardWatchTimer = null;
+  }
   if (serverProcess) {
     serverProcess.kill();
   }

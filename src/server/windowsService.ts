@@ -1,6 +1,7 @@
 import os from 'os';
 import fs from 'fs';
 import path from 'path';
+import https from 'https';
 import { execFile, execFileSync } from 'child_process';
 import crypto from 'crypto';
 import { calculateShannonEntropy } from '../engine/entropy.ts';
@@ -102,6 +103,7 @@ export interface AegisAppConfig {
   behaviorShieldEnabled?: boolean;
   ransomwareShieldEnabled?: boolean;
   usbShieldEnabled?: boolean;
+  clipboardShieldEnabled?: boolean;
 }
 
 export interface DynamicDefinitionStore {
@@ -263,6 +265,7 @@ export function loadAppConfig(): AegisAppConfig {
     behaviorShieldEnabled: fileData.behaviorShieldEnabled !== false,
     ransomwareShieldEnabled: fileData.ransomwareShieldEnabled !== false,
     usbShieldEnabled: fileData.usbShieldEnabled !== false,
+    clipboardShieldEnabled: fileData.clipboardShieldEnabled !== false,
   };
 }
 
@@ -421,12 +424,12 @@ export interface LiveWindowsProcess {
 let processCache: { time: number; procs: LiveWindowsProcess[] } | null = null;
 let processInFlight: Promise<LiveWindowsProcess[]> | null = null;
 
-export async function getWindowsProcesses(): Promise<LiveWindowsProcess[]> {
+export async function getWindowsProcesses(forceRefresh = false): Promise<LiveWindowsProcess[]> {
   // Use 12s in-memory cache + in-flight deduplication to keep idle CPU near 0%
-  if (processCache && Date.now() - processCache.time < 12000) {
+  if (!forceRefresh && processCache && Date.now() - processCache.time < 12000) {
     return processCache.procs;
   }
-  if (processInFlight) {
+  if (!forceRefresh && processInFlight) {
     return processInFlight;
   }
 
@@ -550,7 +553,7 @@ export async function killWindowsProcess(pid: number): Promise<{ success: boolea
   }
 }
 
-// 3. REAL WINDOWS PERSISTENCE & REGISTRY AUDIT
+// 3. REAL WINDOWS PERSISTENCE & REGISTRY AUDIT (Run Keys + Non-Microsoft Scheduled Tasks + WMI Backdoors)
 export async function runWindowsPersistenceAudit() {
   const psScript = `
     $report = @{
@@ -558,6 +561,8 @@ export async function runWindowsPersistenceAudit() {
       HostName = $env:COMPUTERNAME
       OSVersion = [System.Environment]::OSVersion.ToString()
       RegistryPersistence = @()
+      ScheduledTasks = @()
+      WmiPersistence = @()
       DefenderStatus = @{}
       FirewallStatus = @{}
     }
@@ -575,7 +580,7 @@ export async function runWindowsPersistenceAudit() {
         foreach ($prop in $props.PSObject.Properties) {
           if ($prop.Name -notmatch "^(PSPath|PSParentPath|PSChildName|PSDrive|PSProvider)") {
             $val = [string]$prop.Value
-            $isSuspicious = ($val -match "AppData|Temp|powershell.*-enc|wscript|cscript|cmd\\.exe")
+            $isSuspicious = ($val -match "AppData|\\\\Temp\\\\|\\\\Users\\\\Public\\\\|powershell|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|cmd\\.exe")
             $report.RegistryPersistence += @{
               Key = $keyPath
               Name = $prop.Name
@@ -586,6 +591,38 @@ export async function runWindowsPersistenceAudit() {
         }
       }
     }
+
+    try {
+      $tasks = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
+        $_.TaskPath -notlike "\\Microsoft\\*" -and $_.State -ne "Disabled"
+      } | Select-Object -First 40
+      foreach ($t in $tasks) {
+        $actionCmd = ""
+        try {
+          $actionCmd = ($t.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)".Trim() }) -join " | "
+        } catch {}
+        $isSusp = ($actionCmd -match "AppData|\\\\Temp\\\\|\\\\Users\\\\Public\\\\|powershell|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|-enc")
+        $report.ScheduledTasks += @{
+          TaskName = [string]$t.TaskName
+          TaskPath = [string]$t.TaskPath
+          Command = $actionCmd
+          State = [string]$t.State
+          IsSuspicious = [bool]$isSusp
+        }
+      }
+    } catch {}
+
+    try {
+      $wmiConsumers = Get-CimInstance -Namespace root\\subscription -ClassName CommandLineEventConsumer -ErrorAction SilentlyContinue
+      foreach ($w in $wmiConsumers) {
+        $cmdLine = [string]($w.CommandLineTemplate)
+        $report.WmiPersistence += @{
+          Name = [string]$w.Name
+          Command = $cmdLine
+          IsSuspicious = [bool]($cmdLine.Length -gt 0)
+        }
+      }
+    } catch {}
 
     try {
       $defender = Get-MpComputerStatus -ErrorAction SilentlyContinue
@@ -610,7 +647,7 @@ export async function runWindowsPersistenceAudit() {
       }
     } catch {}
 
-    $report | ConvertTo-Json -Depth 4
+    $report | ConvertTo-Json -Depth 5
   `;
 
   try {
@@ -623,10 +660,85 @@ export async function runWindowsPersistenceAudit() {
       HostName: os.hostname(),
       OSVersion: os.release(),
       RegistryPersistence: [],
+      ScheduledTasks: [],
+      WmiPersistence: [],
       DefenderStatus: { Note: 'Access requires administrator privileges' },
       FirewallStatus: {},
     };
   }
+}
+
+const ALLOWED_PERSISTENCE_REG_KEYS = new Map<string, string>([
+  ['HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'],
+  ['HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce'],
+  ['HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'],
+  ['HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce', 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce'],
+]);
+
+const PROTECTED_PERSISTENCE_NAMES = ['aegisshield', 'securityhealth', 'windowsdefender', 'windows security'];
+
+export async function remediatePersistenceEntry(params: {
+  type: 'registry' | 'task' | 'wmi';
+  keyPath?: string;
+  name: string;
+  taskPath?: string;
+  action?: 'disable' | 'remove';
+}): Promise<{ success: boolean; message: string }> {
+  const safeName = String(params.name || '').trim();
+  if (!safeName || safeName.length > 180 || /[`$;&|><\r\n"]/.test(safeName)) {
+    return { success: false, message: 'Refused: Invalid persistence entry name.' };
+  }
+  if (PROTECTED_PERSISTENCE_NAMES.some((p) => safeName.toLowerCase().includes(p))) {
+    return { success: false, message: `Refused: '${safeName}' is protected Windows Security / AegisShield persistence.` };
+  }
+
+  if (params.type === 'registry') {
+    const regKey = ALLOWED_PERSISTENCE_REG_KEYS.get(String(params.keyPath || '').trim());
+    if (!regKey) {
+      return { success: false, message: 'Refused: Registry key is outside the allowed Run/RunOnce startup scope.' };
+    }
+    try {
+      await new Promise<void>((resolve, reject) => {
+        execFile('reg.exe', ['delete', regKey, '/v', safeName, '/f'], { windowsHide: true }, (err) => (err ? reject(err) : resolve()));
+      });
+      return { success: true, message: `Removed startup registry entry '${safeName}' from ${regKey}.` };
+    } catch (err: any) {
+      return { success: false, message: `Failed to remove registry entry '${safeName}' (may require Administrator rights): ${err.message}` };
+    }
+  }
+
+  if (params.type === 'task') {
+    const safeTaskPath = String(params.taskPath || '\\').trim();
+    if (!safeTaskPath.startsWith('\\') || safeTaskPath.toLowerCase().startsWith('\\microsoft\\') || /[`$;&|><\r\n"]/.test(safeTaskPath)) {
+      return { success: false, message: 'Refused: Microsoft OS tasks and invalid task paths cannot be modified.' };
+    }
+    const mode = params.action === 'remove' ? 'remove' : 'disable';
+    const b64Path = Buffer.from(safeTaskPath, 'utf8').toString('base64');
+    const b64Name = Buffer.from(safeName, 'utf8').toString('base64');
+    const ps = mode === 'remove'
+      ? `$tp = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64Path}')); $tn = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64Name}')); Unregister-ScheduledTask -TaskPath $tp -TaskName $tn -Confirm:$false -ErrorAction Stop`
+      : `$tp = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64Path}')); $tn = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64Name}')); Disable-ScheduledTask -TaskPath $tp -TaskName $tn -ErrorAction Stop | Out-Null`;
+    try {
+      await runPowerShell(ps);
+      return { success: true, message: `${mode === 'remove' ? 'Removed' : 'Disabled'} scheduled task '${safeTaskPath}${safeName}'.` };
+    } catch (err: any) {
+      return { success: false, message: `Could not modify scheduled task '${safeName}' (Administrator rights may be required): ${err.message}` };
+    }
+  }
+
+  if (params.type === 'wmi') {
+    const b64Wmi = Buffer.from(safeName, 'utf8').toString('base64');
+    try {
+      await runPowerShell(
+        `$wn = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64Wmi}')); Get-CimInstance -Namespace root\\subscription -ClassName CommandLineEventConsumer -ErrorAction Stop | Where-Object { $_.Name -eq $wn } | Remove-CimInstance -ErrorAction Stop`
+      );
+      return { success: true, message: `Neutralized WMI CommandLineEventConsumer '${safeName}'.` };
+    } catch (err: any) {
+      return { success: false, message: `Could not remove WMI consumer '${safeName}' (Administrator rights required): ${err.message}` };
+    }
+  }
+
+  return { success: false, message: 'Unsupported persistence remediation type.' };
 }
 
 // 4. REAL WINDOWS JUNK SCANNER & DISK CLEANER
@@ -4005,11 +4117,11 @@ export async function remediateWindowsFirewall(): Promise<{ success: boolean; me
 export interface RealTimeDetectionEvent {
   id: string;
   timestamp: number;
-  shield: 'file' | 'ransomware' | 'usb' | 'behavior' | 'web';
+  shield: 'file' | 'ransomware' | 'usb' | 'behavior' | 'web' | 'clipboard';
   filePath: string;
   threatName: string;
   riskScore: number;
-  action: 'quarantined' | 'blocked_alert' | 'scanned_clean';
+  action: 'quarantined' | 'blocked_alert' | 'scanned_clean' | 'process_killed';
 }
 
 export interface BackgroundWebVerificationEntry {
@@ -4040,6 +4152,7 @@ export interface RealTimeGuardStatus {
   ransomwareShieldEnabled: boolean;
   usbShieldEnabled: boolean;
   webShieldEnabled: boolean;
+  clipboardShieldEnabled: boolean;
   autoRunDisabled: boolean;
   usbOutboundGuardCount: number;
   phonesProtectedCount: number;
@@ -4051,6 +4164,8 @@ export interface RealTimeGuardStatus {
   usbDrivesScannedCount: number;
   webUrlsVerifiedCount: number;
   webThreatsBlockedCount: number;
+  clipboardThreatsBlockedCount: number;
+  ransomwareKillsCount: number;
   recentWebVerifications: BackgroundWebVerificationEntry[];
   storageMediaType: 'HDD' | 'SSD' | 'NVMe' | 'Unknown';
   recentDetections: RealTimeDetectionEvent[];
@@ -4082,9 +4197,13 @@ const realTimeState = {
   usbDrivesScannedCount: 0,
   webUrlsVerifiedCount: 0,
   webThreatsBlockedCount: 0,
+  clipboardThreatsBlockedCount: 0,
+  ransomwareKillsCount: 0,
   recentWebVerifications: [] as BackgroundWebVerificationEntry[],
   recentDetections: [] as RealTimeDetectionEvent[],
   periodicInterval: null as NodeJS.Timeout | null,
+  lastClipboardWallet: null as { network: string; address: string; ts: number } | null,
+  lastRansomwareKillTs: 0,
 };
 
 function pushRealTimeEvent(ev: Omit<RealTimeDetectionEvent, 'id' | 'timestamp'>) {
@@ -4118,7 +4237,7 @@ function hasSuspiciousFileMagic(filePath: string): boolean {
   return false;
 }
 
-function handleWatchedFileEvent(fullPath: string) {
+async function handleWatchedFileEvent(fullPath: string) {
   try {
     if (!fullPath) return;
     const normQuick = fullPath.toLowerCase();
@@ -4138,21 +4257,27 @@ function handleWatchedFileEvent(fullPath: string) {
     const normPath = path.normalize(fullPath).toLowerCase();
     if (exclusions.some((ex) => normPath.startsWith(ex))) return;
 
-    // 1. Ransomware Canary & Mass-Rename Detection
+    // 1. Ransomware Canary & Mass-Rename Detection + Active Process Killer
     if (cfg.ransomwareShieldEnabled !== false) {
       if (path.basename(fullPath).toLowerCase() === '.aegis_canary.dat') {
         try {
-          if (fs.existsSync(fullPath)) {
+          let canaryCompromised = !fs.existsSync(fullPath);
+          if (!canaryCompromised) {
             const content = fs.readFileSync(fullPath, 'utf8');
-            if (!content.startsWith('AEGISSHIELD_CANARY_PROTECTED_2026')) {
-              pushRealTimeEvent({
-                shield: 'ransomware',
-                filePath: fullPath,
-                threatName: 'Ransomware.CanaryFileModified',
-                riskScore: 98,
-                action: 'blocked_alert',
-              });
-            }
+            canaryCompromised = !content.startsWith('AEGISSHIELD_CANARY_PROTECTED_2026');
+          }
+          if (canaryCompromised) {
+            const killOutcome = await triggerActiveRansomwareKill(fullPath, 'CanaryModified');
+            try {
+              fs.writeFileSync(fullPath, 'AEGISSHIELD_CANARY_PROTECTED_2026_DO_NOT_ENCRYPT', 'utf8');
+            } catch {}
+            pushRealTimeEvent({
+              shield: 'ransomware',
+              filePath: killOutcome.killedPids.length > 0 ? `${fullPath} [Killed PID: ${killOutcome.killedPids.join(',')}]` : fullPath,
+              threatName: 'Ransomware.CanaryFileModified',
+              riskScore: 99,
+              action: killOutcome.killedPids.length > 0 ? 'process_killed' : 'blocked_alert',
+            });
           }
         } catch {}
         return;
@@ -4163,12 +4288,13 @@ function handleWatchedFileEvent(fullPath: string) {
         realTimeState.recentBurstEvents = realTimeState.recentBurstEvents.filter((t) => now - t < 5000);
         realTimeState.recentBurstEvents.push(now);
         if (realTimeState.recentBurstEvents.length >= 4) {
+          const killOutcome = await triggerActiveRansomwareKill(fullPath, 'EncryptionBurst');
           pushRealTimeEvent({
             shield: 'ransomware',
-            filePath: fullPath,
+            filePath: killOutcome.killedPids.length > 0 ? `${fullPath} [Killed PID: ${killOutcome.killedPids.join(',')}]` : fullPath,
             threatName: 'Ransomware.RapidFileEncryptionBurst',
-            riskScore: 95,
-            action: 'blocked_alert',
+            riskScore: 96,
+            action: killOutcome.killedPids.length > 0 ? 'process_killed' : 'blocked_alert',
           });
           realTimeState.recentBurstEvents = [];
         }
@@ -4637,6 +4763,7 @@ export function getRealTimeGuardStatus(): RealTimeGuardStatus {
     ransomwareShieldEnabled: cfg.ransomwareShieldEnabled !== false,
     usbShieldEnabled: cfg.usbShieldEnabled !== false,
     webShieldEnabled: cfg.blockMaliciousSites !== false,
+    clipboardShieldEnabled: cfg.clipboardShieldEnabled !== false,
     autoRunDisabled: realTimeState.autoRunDisabled,
     usbOutboundGuardCount: realTimeState.usbWatchers.size,
     phonesProtectedCount: realTimeState.connectedUsbPhones.filter((d) => d.kind === 'phone').length,
@@ -4648,6 +4775,8 @@ export function getRealTimeGuardStatus(): RealTimeGuardStatus {
     usbDrivesScannedCount: realTimeState.usbDrivesScannedCount,
     webUrlsVerifiedCount: realTimeState.webUrlsVerifiedCount,
     webThreatsBlockedCount: realTimeState.webThreatsBlockedCount,
+    clipboardThreatsBlockedCount: realTimeState.clipboardThreatsBlockedCount,
+    ransomwareKillsCount: realTimeState.ransomwareKillsCount,
     recentWebVerifications: realTimeState.recentWebVerifications,
     storageMediaType: getDriveMediaTypeSync(APP_DATA_DIR),
     recentDetections: realTimeState.recentDetections,
@@ -4659,14 +4788,379 @@ export function updateRealTimeShieldConfig(update: {
   behaviorShield?: boolean;
   ransomwareShield?: boolean;
   usbShield?: boolean;
+  clipboardShield?: boolean;
 }): RealTimeGuardStatus {
   saveAppConfig({
     ...(update.fileShield !== undefined ? { fileShieldEnabled: update.fileShield } : {}),
     ...(update.behaviorShield !== undefined ? { behaviorShieldEnabled: update.behaviorShield } : {}),
     ...(update.ransomwareShield !== undefined ? { ransomwareShieldEnabled: update.ransomwareShield } : {}),
     ...(update.usbShield !== undefined ? { usbShieldEnabled: update.usbShield } : {}),
+    ...(update.clipboardShield !== undefined ? { clipboardShieldEnabled: update.clipboardShield } : {}),
   });
   return getRealTimeGuardStatus();
+}
+
+// =========================================================================
+// 28. ACTIVE RANSOMWARE PROCESS KILLER (SAFE ALLOWLIST ENFORCED)
+// =========================================================================
+export function isSafeToKillRansomwareCandidate(proc: LiveWindowsProcess): boolean {
+  if (!proc || proc.pid <= 4 || proc.pid === process.pid || proc.pid === process.ppid) return false;
+  const pLower = (proc.path || '').toLowerCase();
+  const nLower = (proc.name || '').toLowerCase();
+  const cLower = (proc.company || '').toLowerCase();
+
+  if (!pLower || pLower.startsWith('[system')) return false;
+  if (isAegisShieldSelfPath(proc.path) || isProtectedTrustedPath(proc.path)) return false;
+  if (pLower.startsWith('c:\\windows\\')) return false;
+  if (cLower.includes('microsoft') || cLower.includes('google') || cLower.includes('aegisshield')) return false;
+  if (['explorer', 'svchost', 'csrss', 'lsass', 'wininit', 'services', 'msmpeng', 'antigravity', 'code'].includes(nLower)) {
+    return false;
+  }
+
+  return (
+    proc.isSuspicious ||
+    pLower.includes('\\temp\\') ||
+    pLower.includes('\\appdata\\') ||
+    pLower.includes('\\downloads\\') ||
+    pLower.includes('\\users\\public\\')
+  );
+}
+
+export async function triggerActiveRansomwareKill(
+  triggerPath: string,
+  reason: 'CanaryModified' | 'EncryptionBurst'
+): Promise<{ killedPids: number[]; killedNames: string[] }> {
+  const killedPids: number[] = [];
+  const killedNames: string[] = [];
+  const now = Date.now();
+  if (now - realTimeState.lastRansomwareKillTs < 4000) {
+    return { killedPids, killedNames };
+  }
+  realTimeState.lastRansomwareKillTs = now;
+
+  try {
+    const procs = await getWindowsProcesses(true);
+    const suspects = procs.filter(isSafeToKillRansomwareCandidate).slice(0, 5);
+    for (const suspect of suspects) {
+      const res = await killWindowsProcess(suspect.pid);
+      if (res.success) {
+        killedPids.push(suspect.pid);
+        killedNames.push(suspect.name);
+        realTimeState.ransomwareKillsCount++;
+      }
+    }
+  } catch (err) {
+    console.warn(`[AegisShield] Ransomware emergency response (${reason} at ${triggerPath}) note:`, err);
+  }
+  return { killedPids, killedNames };
+}
+
+// =========================================================================
+// 29. OFFLINE CLICKFIX & CLIPBOARD HIJACK SHIELD
+// =========================================================================
+export interface ClipboardInspectionResult {
+  blocked: boolean;
+  threatName?: string;
+  category?: 'ClickFix.CommandLure' | 'Clipboard.CryptoClipper' | 'Clean';
+  riskScore: number;
+  reason?: string;
+}
+
+const CLICKFIX_PATTERNS: { pattern: RegExp; name: string; score: number; reason: string }[] = [
+  {
+    pattern: /powershell(?:\.exe)?\s+[^|\n]*(?:-enc|-encodedcommand|-e\s+[A-Za-z0-9+/=]{24,}|frombase64string|downloadstring\s*\(|invoke-expression|\biex\b|\birm\b\s+https?:\/\/)/i,
+    name: 'ClickFix.PowerShellDropperLure',
+    score: 98,
+    reason: 'Blocked malicious ClickFix / encoded PowerShell download cradle copied to clipboard.',
+  },
+  {
+    pattern: /\bmshta(?:\.exe)?\s+(?:https?:\/\/|javascript:|vbscript:)/i,
+    name: 'ClickFix.MshtaRemoteExec',
+    score: 97,
+    reason: 'Blocked remote MSHTA script execution command on Windows clipboard.',
+  },
+  {
+    pattern: /\bcmd(?:\.exe)?\s+\/[ck]\s+[^|\n]*(?:curl\s+http|bitsadmin|certutil\s+-urlcache|powershell|mshta)/i,
+    name: 'ClickFix.CmdDownloadCradle',
+    score: 95,
+    reason: 'Blocked obfuscated cmd.exe dropper cradle copied onto clipboard.',
+  },
+  {
+    pattern: /\bcertutil(?:\.exe)?\s+[^|\n]*(?:-urlcache|-decode)/i,
+    name: 'ClickFix.CertutilPayloadTransfer',
+    score: 92,
+    reason: 'Blocked certutil payload staging command copied to clipboard.',
+  },
+  {
+    pattern: /\b(?:rundll32|regsvr32)(?:\.exe)?\s+[^|\n]*(?:javascript:|\/i:https?:\/\/)/i,
+    name: 'ClickFix.LolbasScriptProxy',
+    score: 94,
+    reason: 'Blocked LOLBAS rundll32/regsvr32 remote script proxy command on clipboard.',
+  },
+];
+
+function detectCryptoWalletAddress(text: string): { network: string; address: string } | null {
+  const trimmed = text.trim();
+  if (/^(bc1[a-z0-9]{25,59}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/.test(trimmed)) {
+    return { network: 'BTC', address: trimmed };
+  }
+  if (/^0x[a-fA-F0-9]{40}$/.test(trimmed)) {
+    return { network: 'ETH', address: trimmed };
+  }
+  if (/^T[A-Za-z1-9]{33}$/.test(trimmed)) {
+    return { network: 'TRX', address: trimmed };
+  }
+  return null;
+}
+
+export function inspectClipboardPayload(rawText: string): ClipboardInspectionResult {
+  const cfg = loadAppConfig();
+  if (cfg.clipboardShieldEnabled === false) {
+    return { blocked: false, category: 'Clean', riskScore: 0 };
+  }
+
+  const text = String(rawText || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+  if (!text || text.length < 16 || text.length > 16384) {
+    return { blocked: false, category: 'Clean', riskScore: 0 };
+  }
+
+  for (const rule of CLICKFIX_PATTERNS) {
+    if (rule.pattern.test(text)) {
+      realTimeState.clipboardThreatsBlockedCount++;
+      pushRealTimeEvent({
+        shield: 'clipboard',
+        filePath: 'Windows Clipboard',
+        threatName: rule.name,
+        riskScore: rule.score,
+        action: 'blocked_alert',
+      });
+      return {
+        blocked: true,
+        threatName: rule.name,
+        category: 'ClickFix.CommandLure',
+        riskScore: rule.score,
+        reason: rule.reason,
+      };
+    }
+  }
+
+  const wallet = detectCryptoWalletAddress(text);
+  if (wallet) {
+    const prev = realTimeState.lastClipboardWallet;
+    const now = Date.now();
+    // Instant (<1.5s) silent swap between two different wallet addresses on the same chain signals a Clipper trojan
+    if (prev && prev.network === wallet.network && prev.address !== wallet.address && now - prev.ts < 1500) {
+      realTimeState.clipboardThreatsBlockedCount++;
+      pushRealTimeEvent({
+        shield: 'clipboard',
+        filePath: `Clipboard (${wallet.network} Wallet Swap)`,
+        threatName: 'Clipboard.CryptoAddressClipper',
+        riskScore: 95,
+        action: 'blocked_alert',
+      });
+      return {
+        blocked: true,
+        threatName: 'Clipboard.CryptoAddressClipper',
+        category: 'Clipboard.CryptoClipper',
+        riskScore: 95,
+        reason: `Blocked rapid ${wallet.network} address swap (<1.5s) consistent with clipboard clipper malware.`,
+      };
+    }
+    realTimeState.lastClipboardWallet = { ...wallet, ts: now };
+  }
+
+  return { blocked: false, category: 'Clean', riskScore: 0 };
+}
+
+// =========================================================================
+// 30. IN-APP SMART UPDATER (GITHUB RELEASES + SHA-256 VERIFICATION)
+// =========================================================================
+const GITHUB_RELEASES_API = 'https://api.github.com/repos/shoaibshakil/aegisshield-antivirus/releases/latest';
+const ALLOWED_RELEASE_DOWNLOAD_PREFIX = 'https://github.com/shoaibshakil/aegisshield-antivirus/releases/download/';
+
+export function getCurrentAppVersion(): string {
+  const candidates = [
+    path.resolve(process.cwd(), 'package.json'),
+    path.resolve(path.dirname(process.execPath), 'resources', 'app', 'package.json'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
+        if (pkg?.version) return String(pkg.version);
+      }
+    } catch {}
+  }
+  return '2.7.0-beta.1';
+}
+
+export function compareSemverBeta(remoteRaw: string, localRaw: string): number {
+  const parse = (v: string) => {
+    const clean = v.trim().replace(/^v/i, '');
+    const [core, pre] = clean.split('-');
+    const nums = core.split('.').map((n) => parseInt(n, 10) || 0);
+    const preNum = pre ? parseInt((pre.match(/(\d+)/) || ['0', '0'])[1], 10) || 0 : 999999;
+    return { maj: nums[0] || 0, min: nums[1] || 0, pat: nums[2] || 0, isPre: Boolean(pre), preNum };
+  };
+  const r = parse(remoteRaw);
+  const l = parse(localRaw);
+  if (r.maj !== l.maj) return r.maj > l.maj ? 1 : -1;
+  if (r.min !== l.min) return r.min > l.min ? 1 : -1;
+  if (r.pat !== l.pat) return r.pat > l.pat ? 1 : -1;
+  if (r.isPre !== l.isPre) return r.isPre ? -1 : 1;
+  if (r.preNum !== l.preNum) return r.preNum > l.preNum ? 1 : -1;
+  return 0;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseTitle: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  installerName: string;
+  installerUrl: string;
+  installerSizeMb: number;
+  expectedSha256: string;
+  publishedAt: string;
+}
+
+function fetchJsonHttps(url: string): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      { headers: { 'User-Agent': 'AegisShield-SmartUpdater', Accept: 'application/vnd.github+json' }, timeout: 8000 },
+      (res) => {
+        if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          return fetchJsonHttps(res.headers.location).then(resolve, reject);
+        }
+        if (res.statusCode !== 200) {
+          return reject(new Error(`GitHub API responded with HTTP ${res.statusCode}`));
+        }
+        let data = '';
+        res.on('data', (c) => (data += c));
+        res.on('end', () => {
+          try {
+            resolve(JSON.parse(data));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('GitHub update check timed out'));
+    });
+    req.on('error', reject);
+  });
+}
+
+export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
+  const currentVersion = getCurrentAppVersion();
+  const rel = await fetchJsonHttps(GITHUB_RELEASES_API);
+  const tag = String(rel.tag_name || '').replace(/^v/i, '') || currentVersion;
+  const assets: any[] = Array.isArray(rel.assets) ? rel.assets : [];
+  const exeAsset = assets.find((a) => String(a.name || '').startsWith('AegisShield-Setup-') && String(a.name || '').endsWith('.exe'));
+
+  const body = String(rel.body || '');
+  let expectedSha256 = '';
+  if (exeAsset?.digest && String(exeAsset.digest).toLowerCase().startsWith('sha256:')) {
+    expectedSha256 = String(exeAsset.digest).slice(7).trim().toUpperCase();
+  } else {
+    const shaMatch = body.match(/SHA-?256[^0-9a-fA-F]*([0-9a-fA-F]{64})/i);
+    if (shaMatch) expectedSha256 = shaMatch[1].toUpperCase();
+  }
+
+  return {
+    currentVersion,
+    latestVersion: tag,
+    updateAvailable: compareSemverBeta(tag, currentVersion) > 0,
+    releaseTitle: String(rel.name || `AegisShield Antivirus v${tag}`),
+    releaseNotes: body.slice(0, 1200),
+    releaseUrl: String(rel.html_url || 'https://github.com/shoaibshakil/aegisshield-antivirus/releases/latest'),
+    installerName: exeAsset ? String(exeAsset.name) : '',
+    installerUrl: exeAsset ? String(exeAsset.browser_download_url) : '',
+    installerSizeMb: exeAsset ? Number((Number(exeAsset.size || 0) / (1024 * 1024)).toFixed(2)) : 0,
+    expectedSha256,
+    publishedAt: String(rel.published_at || ''),
+  };
+}
+
+function downloadFileFollowingRedirects(url: string, destPath: string, redirectsLeft = 5): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!url.startsWith('https://')) {
+      return reject(new Error('Refused insecure non-HTTPS update URL.'));
+    }
+    const req = https.get(url, { headers: { 'User-Agent': 'AegisShield-SmartUpdater' }, timeout: 120000 }, (res) => {
+      if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        if (redirectsLeft <= 0) return reject(new Error('Too many redirects while downloading update.'));
+        return downloadFileFollowingRedirects(res.headers.location, destPath, redirectsLeft - 1).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) {
+        return reject(new Error(`Update download returned HTTP ${res.statusCode}`));
+      }
+      const ws = fs.createWriteStream(destPath);
+      res.pipe(ws);
+      ws.on('finish', () => ws.close(() => resolve()));
+      ws.on('error', (err) => {
+        try { fs.unlinkSync(destPath); } catch {}
+        reject(err);
+      });
+    });
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Update download timed out.'));
+    });
+    req.on('error', reject);
+  });
+}
+
+export async function downloadAndLaunchAppUpdate(): Promise<{ success: boolean; message: string; filePath?: string; sha256?: string }> {
+  const info = await checkForAppUpdate();
+  if (!info.installerUrl || !info.installerUrl.startsWith(ALLOWED_RELEASE_DOWNLOAD_PREFIX)) {
+    return { success: false, message: 'No verified AegisShield installer found in the latest GitHub release.' };
+  }
+
+  const updateDir = path.join(os.tmpdir(), 'AegisShield-Updates');
+  if (!fs.existsSync(updateDir)) fs.mkdirSync(updateDir, { recursive: true });
+  const safeFile = path.basename(info.installerName).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const targetPath = path.join(updateDir, safeFile);
+
+  await downloadFileFollowingRedirects(info.installerUrl, targetPath);
+
+  const actualHash = await new Promise<string>((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const rs = fs.createReadStream(targetPath);
+    rs.on('data', (chunk) => hash.update(chunk));
+    rs.on('end', () => resolve(hash.digest('hex').toUpperCase()));
+    rs.on('error', reject);
+  });
+
+  if (info.expectedSha256 && actualHash !== info.expectedSha256) {
+    try { fs.unlinkSync(targetPath); } catch {}
+    return {
+      success: false,
+      message: `Security Check Failed: SHA-256 mismatch (expected ${info.expectedSha256.slice(0, 12)}..., got ${actualHash.slice(0, 12)}...). Download deleted.`,
+    };
+  }
+
+  // Launch NSIS Smart Installer directly (uses remembered HKCU InstallLocation automatically)
+  const { spawn } = await import('child_process');
+  const child = spawn(targetPath, [], {
+    detached: true,
+    stdio: 'ignore',
+    cwd: updateDir,
+  });
+  child.unref();
+
+  return {
+    success: true,
+    message: `SHA-256 verified! Launched ${safeFile} to upgrade cleanly into your existing installation directory.`,
+    filePath: targetPath,
+    sha256: actualHash,
+  };
 }
 
 

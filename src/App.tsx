@@ -113,6 +113,7 @@ export default function App() {
       ransomwareShield: true,
       webShield: true,
       usbShield: true,
+      clipboardShield: true,
       ecoMode: true,
     };
   });
@@ -152,6 +153,7 @@ export default function App() {
       behaviorShield: newShields.behaviorShield,
       ransomwareShield: newShields.ransomwareShield,
       usbShield: newShields.usbShield,
+      clipboardShield: newShields.clipboardShield !== false,
     });
   };
 
@@ -883,6 +885,7 @@ export default function App() {
       ransomwareShield: true,
       webShield: true,
       usbShield: true,
+      clipboardShield: true,
       ecoMode: true,
     });
 

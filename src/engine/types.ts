@@ -156,6 +156,7 @@ export interface ShieldStatus {
   behaviorShield: boolean;
   ransomwareShield: boolean;
   usbShield: boolean;
+  clipboardShield?: boolean;
   ecoMode: boolean;
 }
 

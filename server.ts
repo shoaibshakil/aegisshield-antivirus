@@ -75,6 +75,11 @@ import {
   blockNetworkDeviceIp,
   unblockNetworkDeviceIp,
   inspectConnectedUsbAndPhones,
+  remediatePersistenceEntry,
+  inspectClipboardPayload,
+  checkForAppUpdate,
+  downloadAndLaunchAppUpdate,
+  getCurrentAppVersion,
 } from './src/server/windowsService.ts';
 import { KNOWN_MALICIOUS_HASHES, registerDynamicSignatures } from './src/engine/signatures.ts';
 import { evaluateBinaryWithOfflineAI } from './src/engine/offlineAIEngine.ts';
@@ -771,6 +776,23 @@ app.get('/api/windows/audit/run', async (req, res) => {
     res.json(audit);
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to run persistence audit', message: err.message });
+  }
+});
+
+// 4b. Remediate Rogue Windows Persistence (Registry Run key, Scheduled Task, or WMI Consumer)
+app.post('/api/windows/audit/remediate', async (req, res) => {
+  try {
+    const { type, keyPath, name, taskPath, action } = req.body || {};
+    const result = await remediatePersistenceEntry({
+      type,
+      keyPath,
+      name,
+      taskPath,
+      action,
+    });
+    res.status(result.success ? 200 : 400).json(result);
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
   }
 });
 
@@ -1785,16 +1807,53 @@ app.get('/api/windows/realtime-guard/status', (_req, res) => {
 
 app.post('/api/windows/realtime-guard/config', (req, res) => {
   try {
-    const { fileShield, behaviorShield, ransomwareShield, usbShield } = req.body || {};
+    const { fileShield, behaviorShield, ransomwareShield, usbShield, clipboardShield } = req.body || {};
     const status = updateRealTimeShieldConfig({
       fileShield,
       behaviorShield,
       ransomwareShield,
       usbShield,
+      clipboardShield,
     });
     res.json({ success: true, status });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ClickFix & Clipboard Hijack Inspection Endpoint
+app.post('/api/windows/clipboard/inspect', (req, res) => {
+  try {
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    const result = inspectClipboardPayload(text);
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, blocked: false, error: err.message });
+  }
+});
+
+// In-App Smart Updater (GitHub Releases + SHA-256 Verification)
+app.get('/api/app/update/check', async (_req, res) => {
+  try {
+    const info = await checkForAppUpdate();
+    res.json({ success: true, ...info });
+  } catch (err: any) {
+    res.json({
+      success: false,
+      currentVersion: getCurrentAppVersion(),
+      latestVersion: getCurrentAppVersion(),
+      updateAvailable: false,
+      error: err.message,
+    });
+  }
+});
+
+app.post('/api/app/update/install', async (_req, res) => {
+  try {
+    const result = await downloadAndLaunchAppUpdate();
+    res.status(result.success ? 200 : 400).json(result);
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
   }
 });
 
